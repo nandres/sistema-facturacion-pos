@@ -1,5 +1,6 @@
 import Store from 'electron-store';
 import { obtenerClienteSupabase } from './supabaseClient';
+import { obtenerConexion } from './configService';
 import type { Producto } from '../../shared/types/productos';
 import type { VentaInput, VentaPendiente, VentaFallida } from '../../shared/types/ventas';
 
@@ -39,10 +40,16 @@ const MAX_INTENTOS = 5;
 // precios y stock del dia que se instalo el sistema.
 const TTL_CACHE_MS = 10 * 60 * 1000;
 
+// La direccion sale de donde la saca `supabaseClient`: la conexion guardada en
+// esta instalacion. Leerla del entorno solo andaba en desarrollo --el instalador
+// no lleva `.env` desde la 1.1.0-- y en una caja real contestaba siempre que no.
+//
+// Va adentro del `try` porque leer la configuracion toca el disco. Si lanzara,
+// `VentaPOS` no encolaria la venta: solo encola ante un `false`.
 export async function verificarConexion(): Promise<boolean> {
-  const url = process.env.SUPABASE_URL;
-  if (!url) return false;
   try {
+    const { url } = obtenerConexion();
+    if (!url) return false;
     const controller = new AbortController();
     const id = setTimeout(() => controller.abort(), TIMEOUT_CONEXION);
     const res = await fetch(`${url}/rest/v1/`, {
@@ -159,6 +166,16 @@ export async function sincronizarVentasPendientes(registrarVentaFn: (input: Vent
       await eliminarVentaPendiente(pendiente.idTemp);
       sincronizadas++;
     } catch (err) {
+      // Si se cortó la red, la venta no tiene nada malo: se corta la pasada sin
+      // gastarle un intento, y la cola sigue cuando vuelva. Los intentos son
+      // para lo que la base rechaza; una conexión que va y viene los agotaría
+      // y mandaría ventas buenas a la lista de carga manual. Reintentarla es
+      // seguro: lleva la referencia que impide registrarla dos veces.
+      if (!(await verificarConexion())) {
+        console.error('[offlineService] se cortó la conexión; la cola queda para cuando vuelva', err);
+        break;
+      }
+
       pendiente.intentos++;
       console.error(`[offlineService] venta ${pendiente.idTemp} falló (intento ${pendiente.intentos})`, err);
       const todas = store.get('ventasPendientes');
