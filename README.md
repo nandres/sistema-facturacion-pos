@@ -98,9 +98,7 @@ Completar `.env` con los datos del proyecto de Supabase:
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
 SUPABASE_SERVICE_ROLE_KEY=
-TICKETERA_USB_ID=0x0416
 TICKETERA_NOMBRE=5830 series
-LECTOR_TIMEOUT=500
 ```
 
 `SUPABASE_SERVICE_ROLE_KEY` ignora las políticas de la base. Es el respaldo del
