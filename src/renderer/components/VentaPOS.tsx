@@ -159,6 +159,12 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const inputRucRef = useRef<HTMLInputElement>(null);
   const cobrarRef = useRef(cobrar);
   cobrarRef.current = cobrar;
+  // La referencia del cobro en curso, atada a lo que se está cobrando. Un cobro
+  // que falla puede haber entrado igual --se perdió la respuesta, no la venta--,
+  // así que volver a cobrar lo mismo repite la referencia y la base lo reconoce.
+  // Si el carrito cambió es otra venta: con la referencia vieja, la base
+  // devolvería la anterior y las líneas nuevas no quedarían en ningún lado.
+  const intentoRef = useRef<{ contenido: string; referencia: string } | null>(null);
 
   // Queda aca y no en useFiado porque devuelve el foco al input de escaneo,
   // que es cosa de la caja y no del credito.
@@ -439,6 +445,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   // mensajes en pantalla. La version SinMsg se usa cuando el cajero tiene que
   // seguir viendo el mensaje que ya esta puesto despues de vaciar el carrito.
   function resetear(limpiarMsg: boolean) {
+    intentoRef.current = null;
     setCarrito([]);
     setPagos([]);
     setCodigoEscaneo('');
@@ -596,6 +603,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         monto_recibido: modoFiado ? total : montoRecibido,
         tipo_pago,
         id_usuario: idUsuario,
+        id_cliente: modoFiado ? clienteFiadoSel : null,
         pagos: modoFiado
           ? [{ medio_pago: 'credito', monto: total }]
           : pagos.length > 0
@@ -608,6 +616,12 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         precio_unitario: l.precio_unitario,
       })),
     };
+
+    const contenido = JSON.stringify(payload);
+    if (intentoRef.current?.contenido !== contenido) {
+      intentoRef.current = { contenido, referencia: window.crypto.randomUUID() };
+    }
+    payload.cabecera.referencia_externa = intentoRef.current.referencia;
 
     setProcesando(true);
     playCobrar();
@@ -630,7 +644,11 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
       if (modoFiado && clienteFiadoSel !== null) {
         const nombreCliente = clientesFiado.find((c) => c.id_cliente === clienteFiadoSel)?.nombre || '';
-        const rf = await window.api.clientes.registrarCompraFiado(clienteFiadoSel, venta.id_venta, total);
+        // La base carga la deuda junto con la venta y lo avisa en `fiado`. Si no
+        // lo avisa es que le falta la migración 20261222000001, y se carga acá.
+        const rf = respuesta.data.fiado
+          ? null
+          : await window.api.clientes.registrarCompraFiado(clienteFiadoSel, venta.id_venta, total);
 
         // La venta YA está registrada y el stock YA se descontó. Si la carga a
         // la cuenta corriente falla, el carrito se limpia igual: dejarlo puesto
@@ -643,7 +661,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         setModoFiado(false);
         setClienteFiadoSel(null);
 
-        if (!rf.ok) {
+        if (rf && !rf.ok) {
           playError();
           setMensajeError(
             `La venta ${venta.id_venta} quedó registrada, pero NO se cargó a la cuenta de ${nombreCliente}: ${rf.mensaje}. Anotala a mano en Cuenta corriente.`,
