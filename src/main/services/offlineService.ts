@@ -1,7 +1,7 @@
 import Store from 'electron-store';
 import { obtenerClienteSupabase } from './supabaseClient';
 import type { Producto } from '../../shared/types/productos';
-import type { VentaInput, VentaPendiente, VentaFallida } from '../../shared/types/ventas';
+import type { VentaInput, VentaConLineas, VentaPendiente, VentaFallida } from '../../shared/types/ventas';
 
 // Los dos tipos viven en shared porque el renderer también los consume: la
 // pantalla de ventas fallidas los muestra. Estaban declarados acá y otra vez
@@ -100,15 +100,18 @@ export function buscarProductosCache(query: string): Producto[] {
 }
 
 export function guardarVentaOffline(input: VentaInput): VentaPendiente {
-  const idTemp = crypto.randomUUID();
+  // La referencia es la del intento en línea que falló. Poner una nueva acá
+  // dejaba afuera justo a ese intento: si la base lo había confirmado y lo que
+  // se perdió fue la respuesta, la venta de la cola entraba como otra.
+  const idTemp = input.cabecera.referencia_externa || crypto.randomUUID();
   const pendiente: VentaPendiente = {
     idTemp,
     payload: {
       ...input,
-      // La referencia se estampa al encolar, no al sincronizar: así viaja
-      // igual en el primer intento y en el quinto. Es lo que impide que una
-      // respuesta perdida --la transacción se confirmó, la respuesta no
-      // volvió-- termine registrando la venta dos veces.
+      // Queda estampada al encolar, no al sincronizar: así viaja igual en el
+      // primer intento y en el quinto. Es lo que impide que una respuesta
+      // perdida --la transacción se confirmó, la respuesta no volvió-- termine
+      // registrando la venta dos veces.
       // Ver 20260901000001_venta_idempotente.sql.
       cabecera: { ...input.cabecera, referencia_externa: idTemp },
     },
@@ -148,14 +151,73 @@ export async function eliminarVentaPendiente(idTemp: string): Promise<void> {
   store.set('ventasPendientes', pendientes);
 }
 
+/**
+ * Lo que se manda a la base: la venta más la hora en que se cobró.
+ *
+ * Se arma al enviar y no al encolar para que también valga para las ventas que
+ * ya estaban en la cola: `fecha` e `idTemp` se guardaron siempre, lo que
+ * faltaba era mandarlos.
+ */
+function payloadParaEnviar({ payload, fecha, idTemp }: VentaPendiente): VentaInput {
+  return {
+    ...payload,
+    cabecera: {
+      ...payload.cabecera,
+      fecha_hora: fecha,
+      referencia_externa: payload.cabecera.referencia_externa || idTemp,
+    },
+  };
+}
+
+/** Saca la venta de la cola y la deja en la lista de carga manual, con el motivo. */
+async function apartarVenta(pendiente: VentaPendiente, motivo: string): Promise<void> {
+  const fallida: VentaFallida = {
+    ...pendiente,
+    ultimoError: motivo,
+    descartadaEn: new Date().toISOString(),
+  };
+  // Dos envíos pueden superponerse y llegar los dos hasta acá con la misma
+  // venta. Repetida en la lista, alguien la cargaría a mano dos veces.
+  const otras = store.get('ventasFallidas').filter((v) => v.idTemp !== pendiente.idTemp);
+  store.set('ventasFallidas', [...otras, fallida]);
+  await eliminarVentaPendiente(pendiente.idTemp);
+}
+
 export async function sincronizarVentasPendientes(registrarVentaFn: (input: VentaInput) => Promise<unknown>): Promise<{ sincronizadas: number; fallaron: number }> {
   const pendientes = store.get('ventasPendientes');
   let sincronizadas = 0;
   let fallaron = 0;
 
   for (const pendiente of pendientes) {
+    const { tipo_pago, id_cliente } = pendiente.payload.cabecera;
+
+    // Las fiadas que encoló la 1.1.0 no dicen a quién se le fió. Mandarlas
+    // sería registrar un crédito que no le debe nadie, así que no se intenta.
+    if (tipo_pago === 'credito' && !id_cliente) {
+      await apartarVenta(
+        pendiente,
+        'Fiada sin cliente: volvé a cargarla eligiendo al cliente. ' +
+        'La versión anterior de la caja no guardaba a quién se le fió.',
+      );
+      fallaron++;
+      continue;
+    }
+
     try {
-      await registrarVentaFn(pendiente.payload);
+      const registrada = await registrarVentaFn(payloadParaEnviar(pendiente)) as Partial<VentaConLineas> | undefined;
+
+      // La base no tiene la migración 20261222000001: la venta entró y la deuda
+      // no. Reintentar no la carga, porque la venta ya existe.
+      if (tipo_pago === 'credito' && !registrada?.fiado) {
+        await apartarVenta(
+          pendiente,
+          `Falta la deuda: la venta ${registrada?.venta?.id_venta ?? ''} ya está registrada. ` +
+          'No la cobres de nuevo: anotala a mano en Cuenta corriente.',
+        );
+        fallaron++;
+        continue;
+      }
+
       await eliminarVentaPendiente(pendiente.idTemp);
       sincronizadas++;
     } catch (err) {
@@ -176,13 +238,7 @@ export async function sincronizarVentasPendientes(registrarVentaFn: (input: Vent
         // veces es la peor forma de resolverlo. Muchos de estos fallos son
         // permanentes --stock que otra caja ya vendió, un producto dado de
         // baja--, y reintentar no los arregla: hay que mirarlos.
-        const fallida: VentaFallida = {
-          ...pendiente,
-          ultimoError: err instanceof Error ? err.message : String(err),
-          descartadaEn: new Date().toISOString(),
-        };
-        store.set('ventasFallidas', [...store.get('ventasFallidas'), fallida]);
-        await eliminarVentaPendiente(pendiente.idTemp);
+        await apartarVenta(pendiente, err instanceof Error ? err.message : String(err));
         fallaron++;
       }
     }

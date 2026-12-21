@@ -40,14 +40,27 @@ export interface CabeceraVentaInput {
   monto_recibido: number;
   tipo_pago: TipoPago;
   pagos: PagoInput[];
+  /**
+   * Quién la cobró. La base lo respeta en las ventas de la cola; en línea, con
+   * el ingreso por Supabase Auth, pone el del token.
+   */
   id_usuario?: number | null;
+  /**
+   * A quién se le fía. En una venta `credito`, la base carga la deuda en la
+   * misma transacción. Ver `20261222000001_venta_offline_completa.sql`.
+   */
   id_cliente?: number | null;
   /**
-   * Identificador propio del cliente, para que un reintento no duplique la
-   * venta. Lo llena la cola offline con su `idTemp`; una venta en línea no lo
-   * manda, porque no se reintenta. Ver `20260901000001_venta_idempotente.sql`.
+   * Identificador que pone la caja antes del primer intento, para que un
+   * reintento no duplique la venta: si la base la confirmó y se perdió la
+   * respuesta, la reconoce por acá. Ver `20260901000001_venta_idempotente.sql`.
    */
   referencia_externa?: string | null;
+  /**
+   * Cuándo se cobró, en ISO. La manda solo la cola offline: para la base
+   * significa que la venta ya pasó. En línea la hora la pone la base.
+   */
+  fecha_hora?: string | null;
 }
 
 export interface VentaInput {
@@ -64,8 +77,12 @@ export interface Venta {
   tipo_pago: TipoPago;
   id_usuario: number | null;
   id_cliente: number | null;
-  /** Solo la traen las ventas que entraron por la cola offline. */
+  /** NULL en las ventas en línea de la 1.1.0, que no la mandaban. */
   referencia_externa?: string | null;
+  /** Cuándo llegó a la base. Difiere de `fecha_hora` si pasó por la cola. */
+  registrada_en?: string | null;
+  /** Quién la envió, según su token. NULL si se envió sin token. */
+  enviada_por?: number | null;
 }
 
 export interface LineaVenta {
@@ -79,6 +96,11 @@ export interface LineaVenta {
 export interface VentaConLineas {
   venta: Venta;
   lineas: LineaVenta[];
+  /**
+   * La deuda que la base cargó junto con la venta. Si es una fiada y esto
+   * falta, la base no tiene la migración 20261222000001 y la deuda no se cargó.
+   */
+  fiado?: { id_cliente: number; monto: number } | null;
 }
 
 export interface LineaTicket {
