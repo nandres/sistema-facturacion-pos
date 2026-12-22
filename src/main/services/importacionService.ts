@@ -35,16 +35,18 @@ export async function importarExcel(): Promise<{ ok: true; insertados: number; t
       encabezados[col - 1] = textoDeCelda(celda.value);
     });
 
-    const filas: Record<string, string>[] = [];
+    // Se guarda el valor crudo de la celda, no su texto: para leer un número
+    // hay que saber si la planilla tenía un número o un texto parecido a uno.
+    const filas: Record<string, unknown>[] = [];
     for (let n = 2; n <= hoja.rowCount; n++) {
       const fila = hoja.getRow(n);
-      const registro: Record<string, string> = {};
+      const registro: Record<string, unknown> = {};
       let tieneAlgo = false;
       encabezados.forEach((clave, i) => {
         if (!clave) return;
-        const valor = textoDeCelda(fila.getCell(i + 1).value);
+        const valor = fila.getCell(i + 1).value;
         registro[clave] = valor;
-        if (valor) tieneAlgo = true;
+        if (textoDeCelda(valor)) tieneAlgo = true;
       });
       if (tieneAlgo) filas.push(registro);
     }
@@ -63,18 +65,28 @@ export async function importarExcel(): Promise<{ ok: true; insertados: number; t
 
     for (const fila of filas) {
       const producto: Record<string, unknown> = {};
+      let seEntiende = true;
       for (const m of mapeo) {
-        let valor = fila[m.columna]?.toString().trim() || '';
-        if (m.campo === 'precio_venta' || m.campo === 'precio_costo') {
-          valor = valor.replace(/[^0-9.]/g, '');
-          producto[m.campo] = parseFloat(valor) || 0;
-        } else if (m.campo === 'stock' || m.campo === 'iva') {
-          producto[m.campo] = parseInt(valor.replace(/\D/g, '')) || 0;
+        const valor = fila[m.columna];
+        if (m.campo === 'codigo_barras' || m.campo === 'nombre') {
+          producto[m.campo] = textoDeCelda(valor);
+          continue;
+        }
+        const numero = numeroDeCelda(valor, m.campo === 'precio_venta' || m.campo === 'precio_costo');
+        if (numero === null) {
+          seEntiende = false;
+        } else if (m.campo === 'iva' && numero > 0 && numero < 1) {
+          // Excel guarda «10%» como 0,1. No hay tasas de IVA por debajo del
+          // 1 %, así que una fracción es siempre un porcentaje.
+          producto[m.campo] = numero * 100;
         } else {
-          producto[m.campo] = valor;
+          producto[m.campo] = numero;
         }
       }
 
+      // Una cifra que no se entiende deja la fila afuera. Ponerle cero pisaría
+      // el stock o el costo de un producto que ya estaba bien cargado.
+      if (!seEntiende) continue;
       if (!producto.codigo_barras || !producto.nombre || !producto.precio_venta) continue;
 
       const { error } = await supabase.from('productos').upsert(producto, { onConflict: 'codigo_barras' });
@@ -110,6 +122,67 @@ function textoDeCelda(valor: unknown): string {
   if ('text' in v) return textoDeCelda(v.text);
   if ('hyperlink' in v) return textoDeCelda(v.text ?? v.hyperlink);
   return String(valor).trim();
+}
+
+/**
+ * El número de una celda. Vacía o sin ninguna cifra («sin stock», «exento») es
+ * cero; con cifras que no se entienden, `null`.
+ *
+ * Una celda numérica ya trae el valor y se usa tal cual: no hay separadores
+ * que interpretar. Los decimales no se redondean acá, igual que en el alta
+ * manual; lo hace la columna (precios enteros, stock con tres decimales).
+ */
+function numeroDeCelda(valor: unknown, esPrecio: boolean): number | null {
+  if (typeof valor === 'number') return valor;
+  if (typeof valor === 'object' && valor !== null && 'result' in valor) {
+    return numeroDeCelda(valor.result, esPrecio);
+  }
+
+  // «,5» es 0,5: sin el cero, la búsqueda de abajo se quedaría con el 5.
+  const texto = textoDeCelda(valor).replace(/^[.,](?=\d)/, '0$&');
+
+  // Se busca un solo número entre lo que haya («Gs. 15.000», «12,5 kg»). Con
+  // más de uno, como «2x15.000», no hay forma de saber cuál es: juntar las
+  // cifras inventaría un precio.
+  const numeros = texto.match(/\d(?:[\d.,\s']*\d)?/g);
+  if (!numeros) return 0;
+  if (numeros.length > 1) return null;
+
+  const n = interpretarNumero(numeros[0], esPrecio);
+  if (n === null) return null;
+  // El guion es signo solo pegado al número o a la moneda: «-5», «- Gs. 500».
+  const antes = texto.slice(0, texto.indexOf(numeros[0]));
+  return /-\s*(₲|gs\.?|g\$)?\s*$/i.test(antes) ? -n : n;
+}
+
+/**
+ * Lee un número escrito a mano con la convención de Paraguay: punto para los
+ * miles y coma para los decimales. Los miles van siempre en grupos de tres y no
+ * empiezan en cero, y con eso alcanza para reconocer «12.5» o «0.750» como
+ * decimales, y para rechazar un «1.25.000» mal tipeado.
+ */
+function interpretarNumero(cifras: string, esPrecio: boolean): number | null {
+  // 15.000 · 1.250.000 · 15.000,50
+  if (/^[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(cifras)) {
+    return Number(cifras.replace(/\./g, '').replace(',', '.'));
+  }
+  // 1,250,000 · 15,000.50: con dos comas, o con un punto detrás, la coma no
+  // puede ser decimal. Es una planilla hecha con Excel en inglés.
+  if (/^[1-9]\d{0,2}((,\d{3})+\.\d+|(,\d{3}){2,})$/.test(cifras)) {
+    return Number(cifras.replace(/,/g, ''));
+  }
+  // 15,000 sirve para las dos cosas. En un precio son miles: el guaraní no usa
+  // decimales. En el stock sigue de largo y es 15 con tres decimales.
+  if (esPrecio && /^[1-9]\d{0,2},\d{3}$/.test(cifras)) {
+    return Number(cifras.replace(',', ''));
+  }
+  // 15 000 · 1 250 000,50 · 15'000
+  if (/^[1-9]\d{0,2}([\s']\d{3})+([.,]\d{1,2})?$/.test(cifras)) {
+    return Number(cifras.replace(/[\s']/g, '').replace(',', '.'));
+  }
+  // 15000 · 12,5 · 12.5
+  if (/^\d+([.,]\d+)?$/.test(cifras)) return Number(cifras.replace(',', '.'));
+  return null;
 }
 
 function detectarColumnas(columnas: string[]): ColumnaMapeada[] {
