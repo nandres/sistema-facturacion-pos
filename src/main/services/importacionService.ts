@@ -9,6 +9,21 @@ interface ColumnaMapeada {
 
 const CAMPOS = ['codigo_barras', 'nombre', 'precio_venta', 'precio_costo', 'stock', 'iva'] as const;
 
+// Sin estos la base rechaza el producto. El stock y el IVA tienen un valor por
+// defecto.
+const OBLIGATORIOS = ['codigo_barras', 'nombre', 'precio_venta', 'precio_costo'] as const;
+
+// Lo que se le pide al usuario en los mensajes. Son títulos que el importador
+// reconoce: si los copia tal cual en la planilla, funciona.
+const TITULOS: Record<(typeof CAMPOS)[number], string> = {
+  codigo_barras: 'Código de barras',
+  nombre: 'Nombre',
+  precio_venta: 'Precio de venta',
+  precio_costo: 'Precio de costo',
+  stock: 'Stock',
+  iva: 'IVA',
+};
+
 export async function importarExcel(): Promise<{ ok: true; insertados: number; total: number } | { ok: false; error: string }> {
   try {
     const { canceled, filePaths } = await dialog.showOpenDialog({
@@ -53,11 +68,15 @@ export async function importarExcel(): Promise<{ ok: true; insertados: number; t
 
     if (filas.length === 0) return { ok: false, error: 'El archivo no contiene datos.' };
 
-    const columnasArchivo = Object.keys(filas[0]);
+    // Los títulos salen de la primera fila y no de los registros, donde dos
+    // columnas con el mismo título ya quedaron en una.
+    const columnasArchivo = encabezados.filter(Boolean);
     const mapeo = detectarColumnas(columnasArchivo);
 
-    if (mapeo.length === 0) {
-      return { ok: false, error: `No se pudieron detectar columnas. El archivo debe tener al menos: código, nombre, precio venta. Columnas encontradas: ${columnasArchivo.join(', ')}` };
+    const faltan = OBLIGATORIOS.filter((campo) => !mapeo.some((m) => m.campo === campo));
+    if (faltan.length > 0) {
+      const cuales = `${faltan.length === 1 ? 'falta la columna' : 'faltan las columnas'} ${enumerar(faltan.map((campo) => TITULOS[campo]))}`;
+      return { ok: false, error: `No se importó nada: ${cuales}. Columnas encontradas: ${enumerar(columnasArchivo)}.` };
     }
 
     const supabase = obtenerClienteSupabase();
@@ -186,27 +205,84 @@ function interpretarNumero(cifras: string, esPrecio: boolean): number | null {
 }
 
 function detectarColumnas(columnas: string[]): ColumnaMapeada[] {
-  const sinonimos: Record<string, string[]> = {
-    codigo_barras: ['código', 'codigo', 'codigo barras', 'código barras', 'codigo de barras', 'código de barras', 'barcode', 'ean', 'cod'],
-    nombre: ['nombre', 'producto', 'descripción', 'descripcion', 'item', 'artículo', 'articulo'],
-    precio_venta: ['precio venta', 'precio', 'precio_venta', 'venta', 'pvp', 'precio final'],
-    precio_costo: ['precio costo', 'costo', 'precio_costo', 'coste', 'precio compra'],
+  // En cada campo, el orden es la preferencia: si dos títulos coinciden exacto,
+  // gana el que está antes. Van sin tildes y sin «de», como los deja
+  // `normalizarTitulo`.
+  const sinonimos: Record<(typeof CAMPOS)[number], string[]> = {
+    codigo_barras: ['codigo barras', 'codigo barra', 'cod barras', 'cod barra', 'barcode', 'ean', 'codigo', 'cod'],
+    nombre: ['nombre', 'producto', 'descripcion', 'articulo', 'item'],
+    precio_venta: ['precio venta', 'p venta', 'pvp', 'precio final', 'precio', 'venta'],
+    precio_costo: ['precio costo', 'costo', 'coste', 'precio compra'],
     stock: ['stock', 'cantidad', 'existencia', 'inventario', 'unidades'],
-    iva: ['iva', 'impuesto', 'tasa iva', '% iva'],
+    iva: ['iva', 'impuesto', 'tasa iva', 'tipo iva', 'porc iva', 'codigo iva', 'cod iva'],
+  };
+  // Un precio de costo nunca es el de venta, aunque no haya otro, y el mínimo
+  // para reponer no es lo que hay en el depósito.
+  const descartan: Partial<Record<(typeof CAMPOS)[number], RegExp>> = {
+    precio_venta: /cost|compra/,
+    stock: /minim|maxim/,
   };
 
-  const mapeo: ColumnaMapeada[] = [];
-  const colsLower = columnas.map((c) => c.toLowerCase().trim());
+  // Primero se decide de qué habla cada columna, y recién después qué columna
+  // usa cada campo. Así una misma columna no puede terminar en dos campos.
+  const candidatas = columnas.flatMap((columna) => {
+    const titulo = normalizarTitulo(columna);
+    return CAMPOS.filter((campo) => !descartan[campo]?.test(titulo))
+      .flatMap((campo) =>
+        sinonimos[campo].map((sinonimo, orden) => ({
+          columna,
+          campo,
+          orden,
+          exacta: titulo.replace(/ /g, '') === sinonimo.replace(/ /g, ''),
+          // «iva» tiene que empezar palabra: «activa» y «archivado» lo contienen.
+          posicion: sinonimo === 'iva' ? titulo.search(/\biva/) : titulo.indexOf(sinonimo),
+          largo: sinonimo.length,
+        })),
+      )
+      .filter((c) => c.exacta || c.posicion >= 0)
+      // Un título habla de lo que nombra primero: «Código producto» es un código
+      // y «Precio venta IVA incluido», un precio. Si empatan, vale el sinónimo
+      // más largo: «Precio costo unitario» es «precio costo» y no «precio».
+      .sort((a, b) => Number(b.exacta) - Number(a.exacta) || a.posicion - b.posicion || b.largo - a.largo)
+      .slice(0, 1);
+  });
 
+  const mapeo: ColumnaMapeada[] = [];
+  const dudas: string[] = [];
   for (const campo of CAMPOS) {
-    const alt = sinonimos[campo];
-    for (let i = 0; i < colsLower.length; i++) {
-      if (alt.some((a) => colsLower[i] === a || colsLower[i].includes(a))) {
-        mapeo.push({ columna: columnas[i], campo });
-        break;
-      }
+    const posibles = candidatas.filter((c) => c.campo === campo);
+    const exactas = posibles.filter((c) => c.exacta);
+    const preferido = Math.min(...exactas.map((c) => c.orden));
+    const elegidas = exactas.length > 0 ? exactas.filter((c) => c.orden === preferido) : posibles;
+    if (elegidas.length === 1) mapeo.push({ columna: elegidas[0].columna, campo });
+    if (elegidas.length > 1) {
+      dudas.push(`Para «${TITULOS[campo]}» sirven ${enumerar(elegidas.map((c) => c.columna))}.`);
     }
   }
 
+  // Elegir una igual sería adivinar un precio, y nadie se enteraría.
+  if (dudas.length > 0) {
+    throw new Error(
+      `No se importó nada: hay títulos dudosos. ${dudas.join(' ')} Deje ese título solo en la columna que corresponda.`,
+    );
+  }
+
   return mapeo;
+}
+
+/** «Precio_Costo», «PrecioCosto» y «PRECIO DE COSTO» quedan en «precio costo». */
+function normalizarTitulo(titulo: string): string {
+  return titulo
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\b(de|del) /g, '')
+    .trim();
+}
+
+/** «Precio 1», «Precio 2» y «Precio 3». */
+function enumerar(titulos: string[]): string {
+  return new Intl.ListFormat('es').format(titulos.map((t) => `«${t}»`));
 }
