@@ -31,6 +31,7 @@ const MENSAJES_AMIGABLES: Record<string, string> = {
   P0002: 'El total cobrado no coincide con la suma del carrito.',
   P0003: 'Uno de los productos escaneados no existe en el catálogo.',
   P0004: 'Stock insuficiente para completar la venta.',
+  P0005: 'La compra supera el límite de crédito del cliente.',
 };
 
 // Error tipado con código + mensaje amigable + detalle técnico.
@@ -58,6 +59,10 @@ export async function registrarVenta(input: VentaInput): Promise<VentaConLineas>
     // Importa porque el id_usuario decide de qué arqueo cuelga la venta:
     // dejarlo en manos del cliente es dejar que un cajero ensucie la caja de
     // otro.
+    //
+    // La excepción son las ventas de la cola, que traen `fecha_hora`: las pudo
+    // cobrar otro cajero antes de que volviera la red. Ahí la base respeta el
+    // del payload y anota en `enviada_por` el del token.
     const { data, error } = await supabase.rpc('registrar_venta_sesion', { p_venta: input });
 
     if (error) {

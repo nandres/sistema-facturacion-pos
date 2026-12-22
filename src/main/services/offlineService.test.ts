@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { VentaInput } from '../../shared/types/ventas';
 
 // ── POR QUÉ ESTA PRUEBA EXISTE ─────────────────────────────────────────────
@@ -20,15 +20,23 @@ import type { VentaInput } from '../../shared/types/ventas';
 // Un electron-store en memoria: alcanza para leer lo guardado y, sobre todo,
 // para hacer fallar la escritura a propósito. El disco lleno, los permisos y el
 // antivirus con el archivo tomado llegan acá todos con la misma forma.
+//
+// Lo comparten los dos stores que hay en juego, `offline-cache` y `config`: no
+// repiten ninguna clave.
 const datos: Record<string, unknown> = {};
+const storesCreados: string[] = [];
 let fallarEscritura = false;
+let fallarLectura = false;
 
 vi.mock('electron-store', () => ({
   default: class StoreFalso {
-    constructor(opciones: { defaults?: Record<string, unknown> }) {
-      Object.assign(datos, opciones.defaults ?? {});
+    constructor(opciones: { name: string; defaults?: Record<string, unknown> }) {
+      storesCreados.push(opciones.name);
+      // Como el de verdad: los valores por defecto no pisan lo ya guardado.
+      Object.assign(datos, { ...opciones.defaults, ...datos });
     }
     get(clave: string): unknown {
+      if (fallarLectura) throw new SyntaxError('Unexpected end of JSON input');
       return datos[clave];
     }
     set(clave: string, valor: unknown): void {
@@ -45,8 +53,22 @@ vi.mock('./supabaseClient', () => ({
   },
 }));
 
-const { guardarVentaOffline, getVentasPendientes, hayVentasPendientes } =
-  await import('./offlineService');
+// El cifrado de Windows, de juguete: alcanza para guardar una conexión y volver
+// a leerla como lo hace la caja, sin Electron.
+vi.mock('electron', () => ({
+  safeStorage: {
+    isEncryptionAvailable: () => true,
+    encryptString: (texto: string) => Buffer.from(`cifrado:${texto}`),
+    decryptString: (dato: Buffer) => dato.toString().replace('cifrado:', ''),
+  },
+}));
+
+const {
+  guardarVentaOffline, getVentasPendientes, getVentasFallidas, hayVentasPendientes,
+  sincronizarVentasPendientes, verificarConexion,
+} = await import('./offlineService');
+const storesAlImportar = [...storesCreados];
+const { guardarConexion } = await import('./configService');
 
 const venta: VentaInput = {
   cabecera: {
@@ -62,6 +84,7 @@ beforeEach(() => {
   datos.ventasPendientes = [];
   datos.ventasFallidas = [];
   fallarEscritura = false;
+  fallarLectura = false;
 });
 
 describe('guardarVentaOffline', () => {
@@ -109,5 +132,155 @@ describe('guardarVentaOffline', () => {
     expect(() => guardarVentaOffline(venta)).toThrow();
     fallarEscritura = false;
     expect(getVentasPendientes()).toHaveLength(0);
+  });
+});
+
+// ── LA CONEXIÓN SE BUSCABA DONDE YA NO ESTÁ ────────────────────────────────
+//
+// Desde la 1.1.0 el instalador no lleva `.env`: la dirección de la base se
+// carga por pantalla y queda en `electron-store`. `verificarConexion` siguió
+// leyendo `process.env.SUPABASE_URL`, así que en una caja instalada respondía
+// siempre «sin conexión». Dos consecuencias, las dos con plata de por medio: la
+// cola offline no se enviaba nunca, y una venta rechazada por la base --stock
+// insuficiente, por ejemplo-- se encolaba como si se hubiera cortado internet.
+//
+// En desarrollo no se notaba, porque ahí el `.env` sí existe. Por eso estas
+// pruebas sacan la variable del entorno antes de empezar.
+describe('verificarConexion', () => {
+  const URL_GUARDADA = 'https://caja-de-prueba.supabase.co';
+  const pedir = vi.fn<typeof fetch>();
+
+  const responder = (status: number): void => {
+    pedir.mockResolvedValue({ status } as Awaited<ReturnType<typeof fetch>>);
+  };
+
+  beforeEach(() => {
+    vi.stubEnv('SUPABASE_URL', undefined);
+    vi.stubGlobal('fetch', pedir);
+    pedir.mockReset();
+    guardarConexion({ url: URL_GUARDADA, serviceRoleKey: 'clave-de-prueba', anonKey: '' });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it('sin SUPABASE_URL en el entorno, consulta la dirección guardada', async () => {
+    // 401 es lo que contesta Supabase a un pedido sin clave: hay servicio.
+    responder(401);
+    expect(await verificarConexion()).toBe(true);
+    expect(pedir).toHaveBeenCalledTimes(1);
+    expect(pedir.mock.calls[0][0]).toBe(`${URL_GUARDADA}/rest/v1/`);
+  });
+
+  // La misma prioridad que `supabaseClient`: preguntarle a una base si está viva
+  // y venderle a otra no sirve.
+  it('la dirección guardada manda sobre la del entorno', async () => {
+    vi.stubEnv('SUPABASE_URL', 'https://otra-base.supabase.co');
+    responder(401);
+    await verificarConexion();
+    expect(pedir.mock.calls[0][0]).toBe(`${URL_GUARDADA}/rest/v1/`);
+  });
+
+  it('con la base caída (5xx) responde que no hay conexión', async () => {
+    responder(503);
+    expect(await verificarConexion()).toBe(false);
+    expect(pedir).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin red responde que no hay conexión', async () => {
+    pedir.mockRejectedValue(new TypeError('fetch failed'));
+    expect(await verificarConexion()).toBe(false);
+    expect(pedir).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin conexión configurada responde que no, sin salir a la red', async () => {
+    guardarConexion({ url: '', serviceRoleKey: '', anonKey: '' });
+    expect(await verificarConexion()).toBe(false);
+    expect(pedir).not.toHaveBeenCalled();
+  });
+
+  // Si lanzara, la caja no encolaría la venta: solo encola cuando la respuesta
+  // es un «no» claro.
+  it('si la configuración no se puede leer, responde que no en vez de lanzar', async () => {
+    responder(401);
+    fallarLectura = true;
+    await expect(verificarConexion()).resolves.toBe(false);
+  });
+
+  // `new Store()` necesita a Electron vivo. El de la cola se crea al importar;
+  // el de la configuración tiene que esperar al primer uso (ver `store()` en
+  // configService.ts).
+  it('importar el servicio no crea el store de la configuración', () => {
+    expect(storesAlImportar).toEqual(['offline-cache']);
+  });
+});
+
+// ── UN CORTE DE RED NO ES UN RECHAZO ───────────────────────────────────────
+//
+// Los cinco intentos existen para apartar lo que la base rechaza. Como la cola
+// ahora también se envía cada vez que vuelve la red, una conexión que va y
+// viene los agotaría con ventas que no tienen nada malo, y terminarían en la
+// lista de carga manual.
+describe('sincronizarVentasPendientes', () => {
+  const pedir = vi.fn<typeof fetch>();
+
+  const conRed = (): void => {
+    pedir.mockResolvedValue({ status: 401 } as Awaited<ReturnType<typeof fetch>>);
+  };
+  const sinRed = (): void => {
+    pedir.mockRejectedValue(new TypeError('fetch failed'));
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', pedir);
+    pedir.mockReset();
+    guardarConexion({
+      url: 'https://caja-de-prueba.supabase.co', serviceRoleKey: 'clave-de-prueba', anonKey: '',
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('si se corta la red, para ahí y no gasta intentos', async () => {
+    guardarVentaOffline(venta);
+    guardarVentaOffline(venta);
+    sinRed();
+    const registrar = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
+
+    for (let i = 0; i < 6; i++) await sincronizarVentasPendientes(registrar);
+
+    // Una llamada por pasada: sin red no tiene sentido probar con la segunda.
+    expect(registrar).toHaveBeenCalledTimes(6);
+    expect(getVentasPendientes().map((v) => v.intentos)).toEqual([0, 0]);
+    expect(getVentasFallidas()).toHaveLength(0);
+  });
+
+  it('lo que la base rechaza con red sí gasta intentos, y al quinto se aparta', async () => {
+    guardarVentaOffline(venta);
+    conRed();
+    const registrar = vi.fn().mockRejectedValue(new Error('Stock insuficiente (P0004)'));
+
+    for (let i = 0; i < 4; i++) await sincronizarVentasPendientes(registrar);
+    expect(getVentasPendientes()[0].intentos).toBe(4);
+
+    expect(await sincronizarVentasPendientes(registrar)).toEqual({ sincronizadas: 0, fallaron: 1 });
+    expect(getVentasPendientes()).toHaveLength(0);
+    expect(getVentasFallidas()[0].ultimoError).toContain('P0004');
+  });
+
+  it('una venta rechazada no frena a las que vienen atrás', async () => {
+    guardarVentaOffline(venta);
+    guardarVentaOffline(venta);
+    conRed();
+    const registrar = vi.fn()
+      .mockRejectedValueOnce(new Error('Stock insuficiente (P0004)'))
+      .mockResolvedValue({});
+
+    expect(await sincronizarVentasPendientes(registrar)).toEqual({ sincronizadas: 1, fallaron: 0 });
+    expect(getVentasPendientes()).toHaveLength(1);
   });
 });

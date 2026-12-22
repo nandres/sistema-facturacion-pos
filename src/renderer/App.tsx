@@ -157,9 +157,12 @@ export default function App(): JSX.Element {
     }
   }
 
+  // También cuando vuelve la conexión: con la caja abierta, la cantidad de
+  // pendientes no cambia sola, y sin esto la cola esperaba a que alguien
+  // reabriera la aplicación o encolara otra venta.
   useEffect(() => {
     sincronizarPendientes();
-  }, [pendientes]);
+  }, [pendientes, conectado]);
 
   // Bloqueo por inactividad. Escucha en captura y en toda la ventana, para que
   // el reloj se reinicie aunque el foco esté dentro del input de escaneo --que

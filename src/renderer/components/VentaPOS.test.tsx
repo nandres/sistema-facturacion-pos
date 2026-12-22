@@ -24,6 +24,7 @@ import { render, screen, cleanup, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import VentaPOS from './VentaPOS';
 import type { Producto } from '../../shared/types/productos';
+import type { VentaConLineas } from '../../shared/types/ventas';
 
 const yerba: Producto = {
   codigo_barras: '7790001',
@@ -221,5 +222,162 @@ describe('VentaPOS — el modo cantidad (*)', () => {
     await usuario.type(inputEscaneo(), 'abc12');
 
     await waitFor(() => expect(inputEscaneo().value).toBe('12'));
+  });
+});
+
+// ── EL COBRO QUE SE QUEDA SIN RESPUESTA ─────────────────────────────────────
+//
+// La base puede confirmar la venta y que la respuesta se pierda en el camino.
+// Para la caja eso es un error más, y la venta se vuelve a mandar: desde la cola
+// si se cortó la red, o porque el cajero aprieta Cobrar otra vez. Lo único que
+// impide registrarla dos veces es que todos los intentos lleven la misma
+// referencia.
+describe('VentaPOS — lo que se manda al cobrar', () => {
+  type Api = typeof window.api;
+
+  const cliente = {
+    id_cliente: 42, nombre: 'Almacén Itá', ruc: '80099999-1', telefono: null,
+    direccion: null, limite_credito: 500000, saldo_deudor: 0, activo: true,
+  };
+
+  const falla = () => Promise.resolve({ ok: false as const, codigo: 'UNKNOWN', mensaje: 'Error al registrar la venta.' });
+
+  const registrada = (fiado: VentaConLineas['fiado']) => ok<VentaConLineas>({
+    venta: {
+      id_venta: 7, fecha_hora: '2026-12-21T15:00:00.000Z', total_pagado: 18000,
+      monto_recibido: 18000, vuelto: 0, tipo_pago: 'efectivo', id_usuario: 1, id_cliente: null,
+    },
+    lineas: [],
+    fiado,
+  });
+
+  async function montarConVenta() {
+    const registrar = vi.fn<Api['ventas']['registrar']>(() => registrada(null));
+    const guardarVenta = vi.fn<Api['offline']['guardarVenta']>(() => ok(null));
+    const registrarCompraFiado = vi.fn<Api['clientes']['registrarCompraFiado']>(() => ok(null));
+    const verificarConexion = vi.fn<Api['offline']['verificarConexion']>(() => ok(true));
+    const base = stubApi();
+    window.api = {
+      ...base,
+      clientes: { ...base.clientes, listar: () => ok([cliente]), registrarCompraFiado },
+      offline: { verificarConexion, guardarVenta },
+      ventas: { registrar },
+    } as unknown as Api; // el stub cubre solo lo que esta pantalla usa
+    render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado pendientes={0} />);
+
+    const usuario = userEvent.setup();
+    await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+    await escanear(usuario, '7790001');
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+
+    const boton = (nombre: RegExp) => screen.getByRole('button', { name: nombre });
+    return {
+      usuario, registrar, guardarVenta, registrarCompraFiado, verificarConexion,
+      pagarJusto: () => usuario.click(boton(/^Importe exacto/)),
+      cobrar: async () => {
+        const antes = registrar.mock.calls.length;
+        await usuario.click(boton(/^COBRAR/));
+        await waitFor(() => expect(registrar).toHaveBeenCalledTimes(antes + 1));
+        await waitFor(() => expect(screen.queryByText(/PROCESANDO/)).not.toBeInTheDocument());
+      },
+      fiarAlCliente: async () => {
+        await usuario.click(boton(/^Crédito$/));
+        await usuario.type(screen.getByPlaceholderText('Sin identificar'), '80099999-1{Enter}');
+      },
+      cabecera: (n: number) => registrar.mock.calls[n][0].cabecera,
+    };
+  }
+
+  it('el primer intento ya lleva referencia, y la cola recibe la misma', async () => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementation(falla);
+    caja.verificarConexion.mockImplementation(() => ok(false));
+
+    await caja.pagarJusto();
+    await caja.cobrar();
+
+    await waitFor(() => expect(caja.guardarVenta).toHaveBeenCalledTimes(1));
+    const referencia = caja.cabecera(0).referencia_externa;
+    expect(referencia).toMatch(/^[0-9a-f-]{36}$/);
+    expect(caja.guardarVenta.mock.calls[0][0].cabecera.referencia_externa).toBe(referencia);
+  });
+
+  it('volver a cobrar el mismo carrito repite la referencia', async () => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementationOnce(falla);
+
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await caja.cobrar();
+
+    expect(caja.cabecera(0).referencia_externa).toBeTruthy();
+    expect(caja.cabecera(1).referencia_externa).toBe(caja.cabecera(0).referencia_externa);
+  });
+
+  // Con la referencia vieja, la base devolvería la venta anterior y las líneas
+  // nuevas no quedarían registradas en ningún lado.
+  it('si el carrito cambió, la referencia es otra', async () => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementationOnce(falla);
+
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await escanear(caja.usuario, '7790001');
+    await caja.pagarJusto();
+    await caja.cobrar();
+
+    expect(caja.registrar.mock.calls[1][0].lineas[0].cantidad).toBe(2);
+    expect(caja.cabecera(1).referencia_externa).not.toBe(caja.cabecera(0).referencia_externa);
+  });
+
+  // Dos clientes seguidos que llevan lo mismo son dos ventas.
+  it('la venta siguiente, aunque sea idéntica, lleva otra referencia', async () => {
+    const caja = await montarConVenta();
+
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await caja.usuario.click(await screen.findByRole('button', { name: 'No imprimir' }));
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+
+    await escanear(caja.usuario, '7790001');
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+    await caja.pagarJusto();
+    await caja.cobrar();
+
+    expect(caja.cabecera(1).referencia_externa).toBeTruthy();
+    expect(caja.cabecera(1).referencia_externa).not.toBe(caja.cabecera(0).referencia_externa);
+  });
+
+  it('la fiada lleva al cliente, y si la base cargó la deuda no se carga de nuevo', async () => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementation(() => registrada({ id_cliente: 42, monto: 18000 }));
+
+    await caja.fiarAlCliente();
+    await caja.cobrar();
+
+    expect(caja.cabecera(0)).toMatchObject({ tipo_pago: 'credito', id_cliente: 42 });
+    expect(await screen.findByText(/Venta a crédito registrada para Almacén Itá/)).toBeInTheDocument();
+    expect(caja.registrarCompraFiado).not.toHaveBeenCalled();
+  });
+
+  it('con una base sin la migración, la deuda se carga aparte como siempre', async () => {
+    const caja = await montarConVenta();
+
+    await caja.fiarAlCliente();
+    await caja.cobrar();
+
+    await waitFor(() => expect(caja.registrarCompraFiado).toHaveBeenCalledWith(42, 7, 18000));
+  });
+
+  it('la fiada que se encola lleva al cliente', async () => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementation(falla);
+    caja.verificarConexion.mockImplementation(() => ok(false));
+
+    await caja.fiarAlCliente();
+    await caja.cobrar();
+
+    await waitFor(() => expect(caja.guardarVenta).toHaveBeenCalledTimes(1));
+    expect(caja.guardarVenta.mock.calls[0][0].cabecera).toMatchObject({ tipo_pago: 'credito', id_cliente: 42 });
   });
 });
