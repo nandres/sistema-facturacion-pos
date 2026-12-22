@@ -141,7 +141,7 @@ export async function iniciarSesion(nombre: string, password: string): Promise<S
     // La identidad existe pero no trae los datos del negocio: no alcanza para
     // operar, porque el resto del sistema trabaja con id_usuario.
     log.warn(`[auth] la identidad de "${nombre}" no tiene id_usuario/rol en app_metadata`);
-    await cliente.auth.signOut();
+    await cliente.auth.signOut({ scope: 'local' });
     return null;
   }
 
@@ -155,11 +155,17 @@ export async function iniciarSesion(nombre: string, password: string): Promise<S
   };
 }
 
-/** Cierra la sesión y vuelve a operar con service_role. */
+/**
+ * Cierra la sesión de esta caja y vuelve a operar con service_role.
+ *
+ * `scope: 'local'` porque el valor por defecto cierra todas las sesiones del
+ * usuario: con el mismo usuario en dos cajas, salir en una dejaba a la otra sin
+ * permisos en cuanto vencía su token.
+ */
 export async function cerrarSesion(): Promise<void> {
   if (!clienteSesion) return;
   try {
-    await clienteSesion.auth.signOut();
+    await clienteSesion.auth.signOut({ scope: 'local' });
   } catch (err) {
     log.warn('[auth] error al cerrar sesión:', err);
   }
