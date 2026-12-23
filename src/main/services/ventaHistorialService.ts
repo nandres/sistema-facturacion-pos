@@ -1,5 +1,6 @@
 import { obtenerClienteSupabase } from './baseService';
-import type { Venta } from '../../shared/types/ventas';
+import { efectivoEnCajon } from '../../shared/calculos/pagos';
+import type { PagoInput, Venta } from '../../shared/types/ventas';
 
 export interface VentaResumen {
   id_venta: number;
@@ -26,7 +27,7 @@ export interface VentaDetalle {
 
 const TABLA_VENTAS = 'ventas';
 
-export async function listarVentas(desde?: string, hasta?: string, idUsuario?: number, limite = 500): Promise<VentaResumen[]> {
+export async function listarVentas(desde?: string, hasta?: string, idUsuario?: number, limite = 500): Promise<(VentaResumen & { efectivo: number })[]> {
   const supabase = obtenerClienteSupabase();
   let query = supabase
     .from(TABLA_VENTAS)
@@ -41,18 +42,16 @@ export async function listarVentas(desde?: string, hasta?: string, idUsuario?: n
   const { data, error } = await query;
   if (error) throw new Error(`Error al listar ventas: ${error.message}`);
 
-  // `efectivo` se deriva del desglose de pagos. Las ventas anteriores a la
-  // migración 20260828000001 no tienen filas ahí, así que para esas se cae al
-  // criterio viejo --el `tipo_pago` de la cabecera--, igual que hace
-  // `cerrar_caja`. De ese modo la pantalla y el cierre dan el mismo número.
-  type FilaConPagos = Omit<VentaResumen, 'efectivo'> & {
-    pagos_venta?: { medio_pago: string; monto: number }[] | null;
-  };
+  // `efectivo` se deriva del desglose de pagos, sin el vuelto. Las ventas
+  // anteriores a la migración 20260828000001 no tienen filas ahí, así que para
+  // esas se cae al criterio viejo --el `tipo_pago` de la cabecera--, igual que
+  // hace `cerrar_caja`. De ese modo la pantalla y el cierre dan el mismo número.
+  type FilaConPagos = VentaResumen & { pagos_venta?: PagoInput[] | null };
 
   return ((data ?? []) as FilaConPagos[]).map(({ pagos_venta, ...v }) => ({
     ...v,
     efectivo: pagos_venta && pagos_venta.length > 0
-      ? pagos_venta.reduce((s, p) => s + (p.medio_pago === 'efectivo' ? Number(p.monto) : 0), 0)
+      ? efectivoEnCajon(v.total_pagado, pagos_venta)
       : v.tipo_pago === 'efectivo' ? v.total_pagado : 0,
   }));
 }

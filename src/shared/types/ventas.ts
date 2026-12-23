@@ -150,7 +150,9 @@ export interface VentaResumen {
   tipo_pago: string;
   estado: string;
   /**
-   * Cuánto de esta venta entró en efectivo, del desglose real de `pagos_venta`.
+   * Cuánto cambió el efectivo del cajón por esta venta: lo entregado en
+   * efectivo, del desglose real de `pagos_venta`, menos el vuelto. Es negativo
+   * si el vuelto salió del cajón y el pago no, como en un cheque con vuelto.
    *
    * Existe porque `tipo_pago` no alcanza para saberlo: una venta `mixto` puede
    * tener parte en efectivo, y una `credito` no tiene nada. La pantalla de
