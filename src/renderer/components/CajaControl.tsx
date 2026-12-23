@@ -1,5 +1,5 @@
 import { useEffect, useState, type JSX } from 'react';
-import type { Arqueo, MovimientoCaja } from '../../shared/types/ventas';
+import type { Arqueo, MovimientoCaja, ResumenTurno } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Caja, Campo, Etiqueta, Fila, Modal, Pestanas, TituloModulo, Vacio } from '../ui';
 import ArqueoCaja, { HistorialArqueos } from './ArqueoCaja';
@@ -15,7 +15,10 @@ interface Props {
 export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Element {
   const [arqueo, setArqueo] = useState<Arqueo | null>(null);
   const [movimientos, setMovimientos] = useState<MovimientoCaja[]>([]);
-  const [efectivoVendido, setEfectivoVendido] = useState(0);
+  // Los totales los calcula la base, con la misma función que usa el cierre. Es
+  // null si no se pudieron obtener: ahí no se muestra ningún número, porque uno
+  // a medias se lee como plata que falta.
+  const [resumen, setResumen] = useState<ResumenTurno | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mensaje, setMensaje] = useState<string | null>(null);
@@ -34,34 +37,17 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
       setArqueo(r.data);
       if (!r.data) {
         setMovimientos([]);
-        setEfectivoVendido(0);
+        setResumen(null);
         return;
       }
 
-      const [rm, rv] = await Promise.all([
+      const [rm, rr] = await Promise.all([
         window.api.caja.listarMovimientos(r.data.id_arqueo),
-        // El efectivo del turno se suma de las ventas, no de
-        // `arqueo.total_efectivo`: esa columna nace en 0 y recien la llena
-        // `cerrar_caja` al cerrar el turno, asi que mientras la caja esta
-        // abierta vale 0 y el esperado saldria sin ninguna venta adentro.
-        //
-        // El filtro replica el de la RPC salvo en un punto: `listar` filtra
-        // `id_usuario = N` y la RPC toma tambien las ventas con `id_usuario`
-        // nulo. Si quedan ventas viejas sin usuario, el esperado de pantalla
-        // sale por debajo del que calcula el cierre.
-        window.api.ventas.listar(r.data.fecha_apertura, undefined, idUsuario),
+        window.api.caja.resumenTurno(r.data.id_arqueo),
       ]);
       if (rm.ok) setMovimientos(rm.data);
-      if (rv.ok) {
-        // Se suma `v.efectivo`, no el total de las ventas marcadas como
-        // efectivo: una venta mixta aporta solo su parte en efectivo y una
-        // fiada no aporta nada. Es el mismo criterio que usa `cerrar_caja`.
-        setEfectivoVendido(
-          rv.data
-            .filter((v) => v.estado === 'activa')
-            .reduce((s, v) => s + v.efectivo, 0),
-        );
-      }
+      setResumen(rr.ok ? rr.data : null);
+      if (!rr.ok) setError(rr.mensaje);
     } catch { setError('Error al cargar estado de caja.'); }
     finally { setCargando(false); }
   }
@@ -72,13 +58,11 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
     try {
       const r = await window.api.caja.abrir(parseInt(montoInput) || 0, idUsuario);
       if (!r.ok) { setError(r.mensaje); return; }
-      setArqueo(r.data);
-      setMovimientos([]);
-      setEfectivoVendido(0);
       setMensaje(`Caja abierta — fondo inicial: ${formatearGs(r.data.fondo_inicial)}`);
       setModal(null);
       setMontoInput('');
       setPestana('turno');
+      cargarEstado();
     } catch { setError('Error al abrir caja.'); }
   }
 
@@ -97,13 +81,8 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
 
   if (cargando) return <div className="flex h-full items-center justify-center text-ui-txt">Cargando…</div>;
 
-  const totalEntradas = movimientos.filter((m) => m.tipo === 'entrada').reduce((a, m) => a + m.monto, 0);
-  const totalRetiradas = movimientos.filter((m) => m.tipo === 'retirada').reduce((a, m) => a + m.monto, 0);
-
   const abierta = arqueo !== null && arqueo.estado === 'abierta';
-  const esperadoEnCaja = arqueo
-    ? arqueo.fondo_inicial + efectivoVendido + totalEntradas - totalRetiradas
-    : 0;
+  const importe = (monto: number | undefined) => (monto === undefined ? '—' : formatearGs(monto));
 
   const tituloModal = modal === 'abrir' ? 'Apertura de caja'
     : modal === 'entrada' ? 'Entrada de efectivo'
@@ -174,11 +153,11 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
             <div className="grid grid-cols-[320px_1fr] gap-3">
               <Caja titulo="Resumen del turno" cuerpoClassName="p-2">
                 <Fila etiqueta="Fondo inicial" valor={formatearGs(arqueo.fondo_inicial)} />
-                <Fila etiqueta="Efectivo vendido" valor={formatearGs(efectivoVendido)} />
-                <Fila etiqueta="Entradas" valor={formatearGs(totalEntradas)} tono="ok" />
-                <Fila etiqueta="Retiros" valor={formatearGs(totalRetiradas)} tono="peligro" />
+                <Fila etiqueta="Efectivo vendido" valor={importe(resumen?.total_efectivo)} />
+                <Fila etiqueta="Entradas" valor={importe(resumen?.entradas)} tono="ok" />
+                <Fila etiqueta="Retiros" valor={importe(resumen?.retiros)} tono="peligro" />
                 <div className="my-1.5 border-t border-ui-bd" />
-                <Fila etiqueta="Esperado en caja" valor={formatearGs(esperadoEnCaja)} fuerte grande />
+                <Fila etiqueta="Esperado en caja" valor={importe(resumen?.esperado_efectivo)} fuerte grande />
               </Caja>
 
               <Caja titulo="Movimientos del turno" cuerpoClassName="p-0">
@@ -219,13 +198,15 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
       {pestana === 'cierre' && (
         !arqueo ? (
           <Vacio>Abrí la caja para poder arquearla al final del turno.</Vacio>
+        ) : !resumen ? (
+          <Vacio>No se pudieron calcular los totales del turno. Volvé a entrar a esta pantalla para reintentar.</Vacio>
         ) : (
           <ArqueoCaja
             arqueo={arqueo}
             idUsuario={idUsuario}
-            efectivoVendido={efectivoVendido}
-            entradas={totalEntradas}
-            retiros={totalRetiradas}
+            efectivoVendido={resumen.total_efectivo}
+            entradas={resumen.entradas}
+            retiros={resumen.retiros}
             nombreCajero={nombreCajero}
             onCerrado={(cerrado) => {
               setArqueo(cerrado);

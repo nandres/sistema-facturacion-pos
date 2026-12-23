@@ -6,7 +6,7 @@
 import type { Producto, CrearProductoInput, ActualizarProductoInput, ProductoFaltante, DevolucionConDetalle } from './productos';
 import type { Comercio } from '../config/comercio';
 import type { Conexion, EstadoConexion } from '../config/conexion';
-import type { Venta, VentaInput, VentaConLineas, DatosTicket, DatosTicketZ, VentaResumen, VentaDetalle, Arqueo, ProductoAlertaStock, VentaPendiente, VentaFallida, EstadoOffline, ResultadoSincronizacion, MovimientoCaja, Cuenta, LineaGanancia, ResumenEnvase, UsuarioSesion, CarritoGuardado, Envase, Proveedor, CompraDB, TopProducto, VentaPorHora, ClienteFiado } from './ventas';
+import type { Venta, VentaInput, VentaConLineas, DatosTicket, DatosTicketZ, VentaResumen, VentaDetalle, Arqueo, ProductoAlertaStock, VentaPendiente, VentaFallida, EstadoOffline, ResultadoSincronizacion, MovimientoCaja, Cuenta, LineaGanancia, ResumenEnvase, UsuarioSesion, CarritoGuardado, Envase, Proveedor, CompraDB, TopProducto, VentaPorHora, ClienteFiado, ResumenTurno, MedioDevolucion, DevolucionCreada } from './ventas';
 
 export type ResultadoOk<T> = { ok: true; data: T };
 export type ResultadoError = {
@@ -50,6 +50,7 @@ export interface ApiPOS {
     abrir(fondoInicial: number, idUsuario?: number): Promise<Resultado<Arqueo>>;
     cerrar(idArqueo: number, fondoDeclarado: number, idUsuario?: number): Promise<Resultado<Arqueo>>;
     arqueoAbierto(idUsuario?: number): Promise<Resultado<Arqueo | null>>;
+    resumenTurno(idArqueo: number): Promise<Resultado<ResumenTurno>>;
     listarArqueos(): Promise<Resultado<Arqueo[]>>;
     registrarMovimiento(idArqueo: number, tipo: 'entrada' | 'retirada', monto: number, concepto?: string): Promise<Resultado<MovimientoCaja>>;
     listarMovimientos(idArqueo: number): Promise<Resultado<MovimientoCaja[]>>;
@@ -133,7 +134,7 @@ export interface ApiPOS {
     eliminar(id: number): Promise<Resultado<null>>;
   };
   devoluciones: {
-    crear(input: { id_venta: number; id_usuario?: number; motivo?: string; lineas: { codigo_barras: string; cantidad: number; precio_unitario: number }[] }): Promise<Resultado<{ id_devolucion: number; total_devuelto: number }>>;
+    crear(input: { id_venta: number; id_usuario?: number; motivo?: string; medio_devolucion?: MedioDevolucion; lineas: { codigo_barras: string; cantidad: number; precio_unitario: number }[] }): Promise<Resultado<DevolucionCreada>>;
     listar(idVenta: number): Promise<Resultado<DevolucionConDetalle[]>>;
   };
   config: {

@@ -20,6 +20,7 @@ export const CANALES = {
   cajaAbrir: 'caja:abrir',
   cajaCerrar: 'caja:cerrar',
   cajaArqueoAbierto: 'caja:arqueo-abierto',
+  cajaResumenTurno: 'caja:resumen-turno',
   cajaListarArqueos: 'caja:listar-arqueos',
   cajaRegistrarMovimiento: 'caja:registrar-movimiento',
   cajaListarMovimientos: 'caja:listar-movimientos',

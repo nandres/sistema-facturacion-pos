@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ApiPOS, Resultado } from '../shared/types/api';
 import type { Producto, ProductoFaltante, DevolucionConDetalle } from '../shared/types/productos';
-import type { Venta, VentaInput, VentaConLineas, DatosTicket, DatosTicketZ, VentaResumen, VentaDetalle, Arqueo, ProductoAlertaStock, VentaPendiente, VentaFallida, EstadoOffline, ResultadoSincronizacion, MovimientoCaja, Cuenta, LineaGanancia, ResumenEnvase, UsuarioSesion, CarritoGuardado, Envase, Proveedor, CompraDB, TopProducto, VentaPorHora, ClienteFiado } from '../shared/types/ventas';
+import type { Venta, VentaInput, VentaConLineas, DatosTicket, DatosTicketZ, VentaResumen, VentaDetalle, Arqueo, ProductoAlertaStock, VentaPendiente, VentaFallida, EstadoOffline, ResultadoSincronizacion, MovimientoCaja, Cuenta, LineaGanancia, ResumenEnvase, UsuarioSesion, CarritoGuardado, Envase, Proveedor, CompraDB, TopProducto, VentaPorHora, ClienteFiado, ResumenTurno, MedioDevolucion, DevolucionCreada } from '../shared/types/ventas';
 import type { Comercio } from '../shared/config/comercio';
 import type { Conexion, EstadoConexion } from '../shared/config/conexion';
 import { CANALES } from '../shared/ipc/canales';
@@ -58,6 +58,8 @@ const api: ApiPOS = {
       ipcRenderer.invoke(CANALES.cajaCerrar, idArqueo, fondoDeclarado, idUsuario) as Promise<Resultado<Arqueo>>,
     arqueoAbierto: (idUsuario?: number) =>
       ipcRenderer.invoke(CANALES.cajaArqueoAbierto, idUsuario) as Promise<Resultado<Arqueo | null>>,
+    resumenTurno: (idArqueo: number) =>
+      ipcRenderer.invoke(CANALES.cajaResumenTurno, idArqueo) as Promise<Resultado<ResumenTurno>>,
     listarArqueos: () =>
       ipcRenderer.invoke(CANALES.cajaListarArqueos) as Promise<Resultado<Arqueo[]>>,
     registrarMovimiento: (idArqueo: number, tipo: 'entrada' | 'retirada', monto: number, concepto?: string) =>
@@ -184,8 +186,8 @@ const api: ApiPOS = {
       ipcRenderer.invoke(CANALES.categoriasEliminar, id) as Promise<Resultado<null>>,
   },
   devoluciones: {
-    crear: (input: { id_venta: number; id_usuario?: number; motivo?: string; lineas: { codigo_barras: string; cantidad: number; precio_unitario: number }[] }) =>
-      ipcRenderer.invoke(CANALES.devolucionesCrear, input) as Promise<Resultado<{ id_devolucion: number; total_devuelto: number }>>,
+    crear: (input: { id_venta: number; id_usuario?: number; motivo?: string; medio_devolucion?: MedioDevolucion; lineas: { codigo_barras: string; cantidad: number; precio_unitario: number }[] }) =>
+      ipcRenderer.invoke(CANALES.devolucionesCrear, input) as Promise<Resultado<DevolucionCreada>>,
     listar: (idVenta: number) =>
       ipcRenderer.invoke(CANALES.devolucionesListar, idVenta) as Promise<Resultado<DevolucionConDetalle[]>>,
   },

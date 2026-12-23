@@ -4,7 +4,7 @@ import { obtenerProducto, buscarProductos, actualizarCodigoBarras, listarProduct
 import { registrarVenta, type VentaInput } from '../services/ventaService';
 import { imprimirTicket, imprimirNotaCredito, imprimirTicketZ, generarCodigoEAN13, imprimirEtiquetaCodigo, testImpresora } from '../services/ticketeraService';
 import { listarVentas, obtenerDetalleVenta, anularVenta } from '../services/ventaHistorialService';
-import { abrirCaja, cerrarCaja, obtenerArqueoAbierto, listarArqueos } from '../services/arqueoCajaService';
+import { abrirCaja, cerrarCaja, obtenerArqueoAbierto, obtenerResumenTurno, listarArqueos } from '../services/arqueoCajaService';
 import { autenticar, cerrarSesionUsuario } from '../services/usuarioService';
 import { obtenerStockCritico } from '../services/stockService';
 import { verificarConexion, guardarVentaOffline, getVentasPendientes, getVentasFallidas, olvidarVentaFallida, sincronizarVentasPendientes, guardarCarritoUI, recuperarCarritoUI, buscarProductosCache, cacheProductos } from '../services/offlineService';
@@ -19,7 +19,7 @@ import { listarClientes, crearCliente, actualizarLimiteCredito, registrarCompraF
 import { log } from '../services/logger';
 import type { ActualizarProductoInput, ProductoFaltante } from '../../shared/types/productos';
 import type { Resultado } from '../../shared/types/api';
-import type { DatosTicket, DatosTicketZ } from '../../shared/types/ventas';
+import type { DatosTicket, DatosTicketZ, MedioDevolucion } from '../../shared/types/ventas';
 import type { Comercio } from '../../shared/config/comercio';
 import { claveValida, urlValida, type Conexion } from '../../shared/config/conexion';
 import { CANALES } from '../../shared/ipc/canales';
@@ -104,6 +104,11 @@ export function registrarHandlersIPC(): void {
   registrar(CANALES.cajaArqueoAbierto, async (idUsuario?: number) => {
     const arqueo = await obtenerArqueoAbierto(idUsuario);
     return arqueo;
+  });
+
+  registrar(CANALES.cajaResumenTurno, async (idArqueo: number) => {
+    const resumen = await obtenerResumenTurno(idArqueo);
+    return resumen;
   });
 
   registrar(CANALES.cajaListarArqueos, async () => {
@@ -514,7 +519,7 @@ export function registrarHandlersIPC(): void {
   // Devoluciones
   // ================================================================
 
-  registrar(CANALES.devolucionesCrear, async (input: { id_venta: number; id_usuario?: number; motivo?: string; lineas: { codigo_barras: string; cantidad: number; precio_unitario: number }[] }) => {
+  registrar(CANALES.devolucionesCrear, async (input: { id_venta: number; id_usuario?: number; motivo?: string; medio_devolucion?: MedioDevolucion; lineas: { codigo_barras: string; cantidad: number; precio_unitario: number }[] }) => {
     const { crearDevolucion } = await import('../services/devolucionService');
     const data = await crearDevolucion(input);
     return data;

@@ -13,6 +13,12 @@ export type MedioPago = 'efectivo' | 'tarjeta' | 'transferencia' | 'cheque' | 'c
 /** Los que el cajero puede elegir a mano en el panel de cobro. */
 export type MedioPagoManual = Exclude<MedioPago, 'credito'>;
 
+/**
+ * Cómo se le devolvió la plata al cliente. `credito` es que se le descontó de
+ * la deuda. Solo `efectivo` sale del cajón.
+ */
+export type MedioDevolucion = Exclude<MedioPago, 'cheque'>;
+
 export interface PagoInput {
   medio_pago: MedioPago;
   monto: number;
@@ -149,17 +155,6 @@ export interface VentaResumen {
   vuelto: number;
   tipo_pago: string;
   estado: string;
-  /**
-   * Cuánto cambió el efectivo del cajón por esta venta: lo entregado en
-   * efectivo, del desglose real de `pagos_venta`, menos el vuelto. Es negativo
-   * si el vuelto salió del cajón y el pago no, como en un cheque con vuelto.
-   *
-   * Existe porque `tipo_pago` no alcanza para saberlo: una venta `mixto` puede
-   * tener parte en efectivo, y una `credito` no tiene nada. La pantalla de
-   * arqueo suma esto para mostrar el mismo esperado que después calcula
-   * `cerrar_caja`.
-   */
-  efectivo: number;
 }
 
 export interface VentaDetalleLinea {
@@ -189,6 +184,39 @@ export interface Arqueo {
   esperado_efectivo: number | null;
   diferencia: number | null;
   estado: 'abierta' | 'cerrada';
+}
+
+/**
+ * Los totales del turno abierto. Los calcula `resumen_turno` en la base, que es
+ * la misma cuenta que guarda `cerrar_caja`: la pantalla no suma nada.
+ */
+export interface ResumenTurno {
+  id_arqueo: number;
+  /** Lo que dejaron las ventas en el cajón, sin el vuelto. Puede ser negativo. */
+  total_efectivo: number;
+  total_tarjeta: number;
+  total_transferencia: number;
+  total_mixto: number;
+  total_ventas: number;
+  entradas: number;
+  /** Incluye las devoluciones en efectivo. */
+  retiros: number;
+  esperado_efectivo: number;
+}
+
+export interface DevolucionCreada {
+  id_devolucion: number;
+  total_devuelto: number;
+  venta_anulada: boolean;
+  // Los tres que siguen faltan si la base no tiene la migración 20261224000001.
+  medio_devolucion?: MedioDevolucion;
+  /** Si quien devolvió tenía una caja abierta donde anotarlo. */
+  caja_abierta?: boolean;
+  /**
+   * Lo que se anotó en esa caja, negativo si salió plata. Es cero o positivo si
+   * la venta era del mismo turno y quedó anulada, porque deja de sumar.
+   */
+  movimiento_caja?: number;
 }
 
 export interface ProductoAlertaStock {
