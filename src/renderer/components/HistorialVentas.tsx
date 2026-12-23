@@ -1,8 +1,9 @@
 import { useEffect, useState, type JSX } from 'react';
-import type { VentaResumen, VentaDetalle, VentaDetalleLinea } from '../../shared/types/ventas';
+import type { DevolucionCreada, MedioDevolucion, VentaResumen, VentaDetalle, VentaDetalleLinea } from '../../shared/types/ventas';
 import { formatearGs, formatearGsConPrefijo } from '../utils/formatoGuarani';
-import { Aviso, BarraHerramientas, Caja, Etiqueta, TituloModulo, Vacio } from '../ui';
+import { Aviso, BarraHerramientas, Caja, Campo, Etiqueta, TituloModulo, Vacio } from '../ui';
 import { puedeAnular } from '../../shared/roles';
+import { sugerirMedioDevolucion } from '../../shared/calculos/pagos';
 import type { DevolucionConDetalle } from '../../shared/types/productos';
 
 type Vista = 'lista' | 'detalle';
@@ -33,6 +34,26 @@ function sumarDevuelto(filas: FilaDevolucion[]): Record<string, number> {
   return acc;
 }
 
+// Cómo se nombra cada medio en el selector y en la pregunta de confirmación.
+const MEDIOS_DEVOLUCION: Record<MedioDevolucion, { opcion: string; frase: string }> = {
+  efectivo: { opcion: 'En efectivo', frase: 'en efectivo' },
+  tarjeta: { opcion: 'A la tarjeta', frase: 'a la tarjeta' },
+  transferencia: { opcion: 'Por transferencia', frase: 'por transferencia' },
+  credito: { opcion: 'Descontar de la deuda', frase: 'descontando de la deuda' },
+};
+
+// Qué le pasó a la caja con la devolución. Antes el cajero tenía que cargar un
+// retiro a mano para que el arqueo cuadrara; si lo sigue haciendo, la misma
+// plata se descuenta dos veces.
+function avisoDeCaja(dev: DevolucionCreada): string {
+  if (dev.medio_devolucion !== 'efectivo' || dev.caja_abierta === undefined) return '';
+  if (!dev.caja_abierta) return ' No tenés una caja abierta: esta plata no entra en ningún arqueo.';
+  const movimiento = dev.movimiento_caja ?? 0;
+  return movimiento < 0
+    ? ` Se anotó un retiro de ${formatearGsConPrefijo(-movimiento)} en tu caja: no lo cargues a mano.`
+    : ' Tu caja ya lo tiene en cuenta: no cargues un retiro.';
+}
+
 export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element {
   const [ventas, setVentas] = useState<VentaResumen[]>([]);
   const [cargando, setCargando] = useState(false);
@@ -42,6 +63,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
   const [detalle, setDetalle] = useState<VentaDetalle | null>(null);
   const [modoDevolucion, setModoDevolucion] = useState(false);
   const [devolverCantidades, setDevolverCantidades] = useState<Record<number, number>>({});
+  const [medioDevolucion, setMedioDevolucion] = useState<MedioDevolucion>('efectivo');
   const [procesandoDevolucion, setProcesandoDevolucion] = useState(false);
   // Lo ya devuelto de la venta abierta. Sin esto la pantalla vuelve a ofrecer
   // lo que ya se devolvio: repone stock dos veces y saca dos notas de credito
@@ -139,7 +161,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
     try {
       const r = await window.api.ventas.anular(idVenta);
       if (!r.ok) { setError(r.mensaje); return; }
-      setMensaje(`Venta #${idVenta} anulada.`);
+      setMensaje(`Venta #${idVenta} anulada. Si devolviste efectivo, tu caja abierta ya lo tiene en cuenta: no cargues un retiro.`);
       setVista('lista');
       cargarVentas();
     } catch (err) {
@@ -160,6 +182,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
     }
     setError(null);
     setModoDevolucion(true);
+    setMedioDevolucion(sugerirMedioDevolucion(det.venta.tipo_pago));
     setDevolverCantidades(cantInicial);
   }
 
@@ -177,13 +200,14 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
       return;
     }
     const totalDev = lineasADevolver.reduce((s, l) => s + l.cantidad * l.precio_unitario, 0);
-    if (!window.confirm(`¿Devolver ${lineasADevolver.length} línea(s) por ${formatearGsConPrefijo(totalDev)}? Se emitirá una Nota de Crédito y se repondrá el stock.`)) return;
+    if (!window.confirm(`¿Devolver ${lineasADevolver.length} línea(s) por ${formatearGsConPrefijo(totalDev)} ${MEDIOS_DEVOLUCION[medioDevolucion].frase}? Se emitirá una Nota de Crédito y se repondrá el stock.`)) return;
     setProcesandoDevolucion(true);
     try {
       const r = await window.api.devoluciones.crear({
         id_venta: detalle.venta.id_venta,
         id_usuario: idUsuario,
         motivo: 'Devolución parcial desde interfaz',
+        medio_devolucion: medioDevolucion,
         lineas: lineasADevolver,
       });
       if (!r.ok) { setError(r.mensaje); return; }
@@ -202,7 +226,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
             precio_unitario: l.precio_unitario,
           })),
       });
-      setMensaje(`Devolución #${r.data.id_devolucion} registrada. Nota de Crédito impresa.`);
+      setMensaje(`Devolución #${r.data.id_devolucion} registrada. Nota de Crédito impresa.${avisoDeCaja(r.data)}`);
       volverALista();
       cargarVentas();
     } catch (err) {
@@ -262,6 +286,19 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
           acciones={
             modoDevolucion ? (
               <>
+                <Campo rotulo="¿Cómo se devolvió?" className="w-48">
+                  <select
+                    value={medioDevolucion}
+                    onChange={(e) => setMedioDevolucion(e.target.value as MedioDevolucion)}
+                    disabled={procesandoDevolucion}
+                    className="ui-campo"
+                  >
+                    {(Object.keys(MEDIOS_DEVOLUCION) as MedioDevolucion[])
+                      // Solo una fiada tiene una deuda de la que descontar.
+                      .filter((m) => m !== 'credito' || v.tipo_pago === 'credito')
+                      .map((m) => <option key={m} value={m}>{MEDIOS_DEVOLUCION[m].opcion}</option>)}
+                  </select>
+                </Campo>
                 <button type="button" onClick={() => { setModoDevolucion(false); setDevolverCantidades({}); }} className="ui-boton">
                   Cancelar devolución
                 </button>

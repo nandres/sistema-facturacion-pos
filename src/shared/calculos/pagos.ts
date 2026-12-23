@@ -14,7 +14,7 @@
 // `calcularTotal`; lo que se recibe sale de `sumarPagos`. Vuelto y faltante son
 // las dos caras de la misma resta y nunca son ambos distintos de cero.
 
-import type { MedioPago, PagoInput, TipoPago } from '../types/ventas';
+import type { MedioDevolucion, MedioPago, PagoInput, TipoPago } from '../types/ventas';
 
 /**
  * Lo que el cliente entregó, sumando todos los medios de pago.
@@ -50,22 +50,20 @@ export function calcularFaltante(recibido: number, total: number): number {
 }
 
 /**
- * Cuánto cambia el efectivo del cajón por una venta ya cobrada.
+ * Con qué conviene devolver una venta, según cómo se cobró.
  *
- * Los pagos se guardan como los entregó el cliente, así que hay que restarles
- * el vuelto: por una venta de 10.000 pagada con un billete de 50.000 quedan
- * 10.000, no 50.000.
+ * Es la opción que la pantalla deja marcada; la elige quien devuelve, porque
+ * una compra con tarjeta también se puede devolver en efectivo. Un cheque o un
+ * pago mixto se devuelven en efectivo, que es lo que hay en el mostrador.
  *
- * El vuelto se entrega siempre en efectivo, también si pagaron con cheque o
- * transferencia. Por eso el resultado puede ser negativo: un cheque de 100.000
- * por una venta de 80.000 saca 20.000 del cajón.
- *
- * Es la misma cuenta que hace `cerrar_caja` en la base
- * (20261223000001). Si cambia una, tiene que cambiar la otra.
+ * Es la misma regla que `medio_devolucion_sugerido` en la base
+ * (20261224000001), que la usa cuando la caja no manda el medio. Si cambia una,
+ * tiene que cambiar la otra.
  */
-export function efectivoEnCajon(total: number, pagos: readonly PagoInput[]): number {
-  const efectivo = sumarPagos(pagos.filter((p) => p.medio_pago === 'efectivo'));
-  return efectivo - Math.max(0, sumarPagos(pagos) - total);
+export function sugerirMedioDevolucion(tipoPago: string): MedioDevolucion {
+  return tipoPago === 'tarjeta' || tipoPago === 'transferencia' || tipoPago === 'credito'
+    ? tipoPago
+    : 'efectivo';
 }
 
 /**

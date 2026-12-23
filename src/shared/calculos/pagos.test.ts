@@ -4,7 +4,7 @@ import {
   calcularVuelto,
   calcularFaltante,
   determinarTipoPago,
-  efectivoEnCajon,
+  sugerirMedioDevolucion,
   siguienteImporte,
 } from './pagos';
 import type { PagoInput } from '../types/ventas';
@@ -118,39 +118,20 @@ describe('vuelto y faltante son las dos caras de la misma resta', () => {
   });
 });
 
-describe('efectivoEnCajon — el vuelto no queda en el cajón', () => {
-  it('pago exacto: queda el total', () => {
-    expect(efectivoEnCajon(10000, [pago('efectivo', 10000)])).toBe(10000);
+describe('sugerirMedioDevolucion — la opción que queda marcada', () => {
+  it('lo que no pasó por el cajón vuelve por donde vino', () => {
+    expect(sugerirMedioDevolucion('tarjeta')).toBe('tarjeta');
+    expect(sugerirMedioDevolucion('transferencia')).toBe('transferencia');
   });
 
-  it('con vuelto: queda el total, no el billete entregado', () => {
-    // El hallazgo original: el arqueo esperaba 50.000 y reclamaba 40.000.
-    expect(efectivoEnCajon(10000, [pago('efectivo', 50000)])).toBe(10000);
+  it('una fiada se descuenta de la deuda', () => {
+    expect(sugerirMedioDevolucion('credito')).toBe('credito');
   });
 
-  it('dos billetes con vuelto', () => {
-    expect(efectivoEnCajon(10000, [pago('efectivo', 20000), pago('efectivo', 20000)])).toBe(10000);
-  });
-
-  it('mixta exacta: queda la parte en efectivo', () => {
-    expect(efectivoEnCajon(30000, [pago('tarjeta', 20000), pago('efectivo', 10000)])).toBe(10000);
-  });
-
-  it('mixta con vuelto: el vuelto se resta de la parte en efectivo', () => {
-    expect(efectivoEnCajon(30000, [pago('tarjeta', 20000), pago('efectivo', 50000)])).toBe(10000);
-  });
-
-  it('cheque con vuelto: entra el cheque y sale efectivo', () => {
-    expect(efectivoEnCajon(30000, [pago('cheque', 100000)])).toBe(-70000);
-  });
-
-  it('mixta con un vuelto mayor que el efectivo recibido', () => {
-    expect(efectivoEnCajon(30000, [pago('cheque', 50000), pago('efectivo', 5000)])).toBe(-20000);
-  });
-
-  it('fiada o con tarjeta justa: no entra ni sale nada', () => {
-    expect(efectivoEnCajon(30000, [pago('credito', 30000)])).toBe(0);
-    expect(efectivoEnCajon(30000, [pago('tarjeta', 30000)])).toBe(0);
+  it('el resto se devuelve en efectivo', () => {
+    expect(sugerirMedioDevolucion('efectivo')).toBe('efectivo');
+    expect(sugerirMedioDevolucion('cheque')).toBe('efectivo');
+    expect(sugerirMedioDevolucion('mixto')).toBe('efectivo');
   });
 });
 
