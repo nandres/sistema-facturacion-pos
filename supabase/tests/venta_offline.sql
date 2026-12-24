@@ -41,6 +41,33 @@ RETURNS jsonb LANGUAGE sql AS $$
             'codigo_barras', 'PRUEBA-OFFLINE', 'cantidad', p_cantidad, 'precio_unitario', 10000))));
 $$;
 
+-- Una venta de productos pesados: `p_lineas` son pares de kilos y precio, y el
+-- total va como lo manda la caja. Devuelve el total, lo recibido y lo pagado que
+-- quedaron guardados, o el código del rechazo.
+CREATE FUNCTION pg_temp.pesada(p_total numeric, p_lineas jsonb, p_extra jsonb DEFAULT '{}')
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+    v_r jsonb;
+BEGIN
+    v_r := public.registrar_venta_sesion(jsonb_build_object(
+        'cabecera', jsonb_build_object(
+            'total_pagado', p_total,
+            'monto_recibido', p_total,
+            'tipo_pago', 'efectivo',
+            'pagos', jsonb_build_array(jsonb_build_object('medio_pago', 'efectivo', 'monto', p_total))
+        ) || p_extra,
+        'lineas', (SELECT jsonb_agg(jsonb_build_object(
+            'codigo_barras', 'PRUEBA-OFFLINE', 'cantidad', l->0, 'precio_unitario', l->1))
+            FROM jsonb_array_elements(p_lineas) l)));
+    RETURN (SELECT concat_ws(' / ', v.total_pagado, v.monto_recibido, sum(p.monto))
+              FROM public.ventas v JOIN public.pagos_venta p USING (id_venta)
+             WHERE v.id_venta = (v_r->'venta'->>'id_venta')::bigint
+             GROUP BY v.id_venta);
+EXCEPTION WHEN OTHERS THEN
+    RETURN SQLSTATE;
+END;
+$$;
+
 DO $prueba$
 DECLARE
     v_ana    bigint;
@@ -298,6 +325,50 @@ SELECT pg_temp.verificar('vendedor: sin token queda el de la caja, y nadie como 
        LATERAL pg_temp.venta(1, 'efectivo', u.id_usuario,
            jsonb_build_object('referencia_externa', 'prueba-sin-token', 'fecha_hora', now())) r
  WHERE u.nombre_empleado = 'Prueba Ana';
+
+-- ── 6. Lo que se vende por peso ─────────────────────────────────────────────
+--
+-- 0,351 kg a 90.500 son 31.765,5: la suma de las líneas trae fracciones y el
+-- total no. Se acepta la diferencia de ese redondeo, siempre menor a un guaraní.
+-- Los totales con decimales están como los manda la 1.1.0, que no redondea.
+
+SELECT pg_temp.verificar('peso: ' || caso, esperado, pg_temp.pesada(total, lineas))
+  FROM (VALUES
+    ('0,351 kg a 90.500, desde la 1.1.0',      31765.499999999996, '[[0.351, 90500]]'::jsonb,                  '31765 / 31765 / 31765'),
+    ('0,351 kg a 90.500',                      31765,              '[[0.351, 90500]]',                         '31765 / 31765 / 31765'),
+    ('1,001 kg a 500, desde la 1.1.0',         500.49999999999994, '[[1.001, 500]]',                           '500 / 500 / 500'),
+    ('0,351 kg a 90.500 y 0,123 kg a 97.500',  43758,              '[[0.351, 90500], [0.123, 97500]]',         '43758 / 43758 / 43758'),
+    ('cuatro de 0,105 kg a 100',               42,                 '[[0.105, 100], [0.105, 100], [0.105, 100], [0.105, 100]]', '42 / 42 / 42'),
+    ('0,350 kg a 90.500, desde la 1.1.0',      31674.999999999996, '[[0.350, 90500]]',                         '31675 / 31675 / 31675'),
+    ('un guaraní de menos se rechaza',         43757,              '[[0.351, 90500], [0.123, 97500]]',         'P0002'),
+    ('un guaraní de más se rechaza',           43759,              '[[0.351, 90500], [0.123, 97500]]',         'P0002'),
+    ('y en unidades enteras, de menos',        29999,              '[[3, 10000]]',                             'P0002'),
+    ('y en unidades enteras, de más',          30001,              '[[3, 10000]]',                             'P0002')
+  ) AS t(caso, total, lineas, esperado);
+
+DO $peso$
+DECLARE
+    v_ana bigint := (SELECT id_usuario FROM public.usuarios WHERE nombre_empleado = 'Prueba Ana');
+    v_cli bigint := (SELECT id_cliente FROM public.clientes WHERE nombre = 'Cliente de prueba');
+    v_dos constant jsonb := '[[0.351, 90500], [0.123, 97500]]';
+    v_arqueo bigint;
+BEGIN
+    UPDATE public.clientes SET saldo_deudor = 0 WHERE id_cliente = v_cli;
+    PERFORM pg_temp.pesada(43758, v_dos, jsonb_build_object('tipo_pago', 'credito', 'id_cliente', v_cli,
+        'pagos', '[{"medio_pago": "credito", "monto": 43758}]'::jsonb));
+    PERFORM pg_temp.verificar('peso: la fiada carga como deuda el total cobrado', '43758',
+        (SELECT saldo_deudor::text FROM public.clientes WHERE id_cliente = v_cli));
+
+    -- Las ventas de los casos anteriores salen del turno que se abre acá.
+    UPDATE public.ventas SET fecha_hora = fecha_hora - interval '2 days' WHERE fecha_hora = now();
+    v_arqueo := (public.abrir_caja(0, v_ana)->>'id_arqueo')::bigint;
+    PERFORM pg_temp.pesada(43758, v_dos, jsonb_build_object('id_usuario', v_ana));
+    PERFORM pg_temp.pesada(43758, v_dos, jsonb_build_object('id_usuario', v_ana,
+        'referencia_externa', 'prueba-peso-cola', 'fecha_hora', now()));
+    PERFORM pg_temp.verificar('peso: en línea y desde la cola, el cierre suma esos mismos totales', '87516',
+        public.cerrar_caja(v_arqueo, 87516, v_ana)->>'total_efectivo');
+END
+$peso$;
 
 SELECT CASE WHEN ok THEN 'bien' ELSE 'MAL' END AS estado, caso, esperado, obtenido
   FROM resultado ORDER BY n;

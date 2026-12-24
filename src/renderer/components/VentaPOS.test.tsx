@@ -23,7 +23,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, waitFor, within, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import VentaPOS from './VentaPOS';
-import type { Producto } from '../../shared/types/productos';
+import type { Categoria, Producto } from '../../shared/types/productos';
 import type { CarritoGuardado, Envase, VentaConLineas } from '../../shared/types/ventas';
 
 const yerba: Producto = {
@@ -251,9 +251,11 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     fiado,
   });
 
-  /** Escanea una yerba, o arranca con el carrito que quedó guardado. */
-  async function montarConVenta({ copia = null, idUsuario = 1, envases = [] }: {
-    copia?: CarritoGuardado | null; idUsuario?: number; envases?: Envase[];
+  const fiambres: Categoria = { id_categoria: 5, nombre: 'Fiambres', color: '#888888' };
+
+  /** Escanea una yerba, pesa lo que se le pida o arranca con el carrito que quedó guardado. */
+  async function montarConVenta({ copia = null, idUsuario = 1, envases = [], pesados = [] }: {
+    copia?: CarritoGuardado | null; idUsuario?: number; envases?: Envase[]; pesados?: [Producto, number][];
   } = {}) {
     const registrar = vi.fn<Api['ventas']['registrar']>(() => registrada(null));
     const guardarVenta = vi.fn<Api['offline']['guardarVenta']>(() => ok(null));
@@ -262,9 +264,10 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     const guardarCopia = vi.fn<Api['carrito']['guardar']>(() => ok(null));
     const crearCliente = vi.fn(() => ok({ ...cliente, id_cliente: 43, nombre: 'Despensa Luz' }));
     const imprimir = vi.fn<Api['ticket']['imprimir']>(() => ok(null));
-    const base = stubApi();
+    const base = stubApi(pesados.length > 0 ? pesados.map(([p]) => p) : undefined);
     window.api = {
       ...base,
+      categorias: { listar: () => ok([fiambres]) },
       envases: { listar: () => ok(envases) },
       ticket: { imprimir },
       carrito: { recuperar: () => ok(copia), guardar: guardarCopia },
@@ -276,10 +279,21 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
 
     const usuario = userEvent.setup();
     await waitFor(() => expect(inputEscaneo()).toHaveFocus());
-    if (!copia) await escanear(usuario, '7790001');
-    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
-
     const boton = (nombre: RegExp) => screen.getByRole('button', { name: nombre });
+    if (pesados.length > 0) {
+      // Como en el mostrador: los gramos, y el producto desde su rubro.
+      await usuario.click(boton(/^Báscula$/));
+      await usuario.click(boton(/^Rubros$/));
+      for (const [producto, gramos] of pesados) {
+        await usuario.type(inputEscaneo(), `${gramos}{Enter}`);
+        await usuario.click(await screen.findByRole('button', { name: new RegExp(`^${producto.nombre}`) }));
+        await waitFor(() => expect(lineasConCodigo(producto.codigo_barras)).toBe(1));
+      }
+    } else {
+      if (!copia) await escanear(usuario, '7790001');
+      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+    }
+
     return {
       usuario, registrar, guardarVenta, registrarCompraFiado, verificarConexion, guardarCopia, crearCliente, imprimir,
       pagarJusto: () => usuario.click(boton(/^Importe exacto/)),
@@ -552,6 +566,56 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
 
       expect(await screen.findByText(/El envase devuelto vale más que Yerba Kurupí 1kg/)).toBeInTheDocument();
       expect(caja.registrar).not.toHaveBeenCalled();
+    });
+  });
+
+  // El total de lo pesado trae fracciones de guaraní. Se mostraba redondeado pero
+  // viajaba y se comparaba sin redondear: la base rechazaba algunas ventas, y en
+  // otras pagar justo lo que decía la pantalla dejaba «Falta cobrar Gs. 0».
+  describe('con productos pesados', () => {
+    const porKilo = (codigo_barras: string, nombre: string, precio_venta: number): Producto =>
+      ({ ...yerba, codigo_barras, nombre, precio_venta, id_categoria: fiambres.id_categoria });
+    const queso = porKilo('2000001', 'Queso Paraguay', 90500);
+    const jamon = porKilo('2000002', 'Jamón cocido', 97500);
+    const hielo = porKilo('2000003', 'Hielo', 500);
+    const mandioca = porKilo('2000004', 'Mandioca', 12400);
+    const totalEnPantalla = () => screen.getByText(/pagar \(Gs\.\)/).nextElementSibling?.textContent;
+
+    it.each<[string, [Producto, number][], string, number]>([
+      ['0,351 kg a 90.500', [[queso, 351]], '31.765', 31765],
+      ['1,001 kg a 500', [[hielo, 1001]], '500', 500],
+      ['0,351 kg a 90.500 y 0,123 kg a 97.500', [[queso, 351], [jamon, 123]], '43.758', 43758],
+      ['0,350 kg a 90.500', [[queso, 350]], '31.675', 31675],
+    ])('%s: viaja el mismo total que se ve', async (_caso, pesados, seVe, total) => {
+      const caja = await montarConVenta({ pesados });
+      expect(totalEnPantalla()).toBe(seVe);
+      await caja.pagarJusto();
+      await caja.cobrar();
+
+      expect(caja.cabecera(0)).toMatchObject({
+        total_pagado: total, monto_recibido: total, pagos: [{ medio_pago: 'efectivo', monto: total }],
+      });
+    });
+
+    it('pagar con tarjeta el importe que se ve alcanza para cobrar', async () => {
+      const caja = await montarConVenta({ pesados: [[mandioca, 351]] }); // 4.352,4
+      expect(totalEnPantalla()).toBe('4.352');
+      await caja.usuario.selectOptions(screen.getByDisplayValue('Efectivo'), 'tarjeta');
+      await caja.usuario.type(screen.getByLabelText('Importe a cobrar con Tarjeta'), '4352{Enter}');
+      await caja.cobrar();
+
+      expect(caja.cabecera(0)).toMatchObject({
+        total_pagado: 4352, monto_recibido: 4352, pagos: [{ medio_pago: 'tarjeta', monto: 4352 }],
+      });
+    });
+
+    it('la fiada carga como deuda el mismo total', async () => {
+      const caja = await montarConVenta({ pesados: [[queso, 351]] });
+      await caja.fiarAlCliente();
+      await caja.cobrar();
+
+      expect(caja.cabecera(0)).toMatchObject({ total_pagado: 31765, pagos: [{ medio_pago: 'credito', monto: 31765 }] });
+      await waitFor(() => expect(caja.registrarCompraFiado).toHaveBeenCalledWith(42, 7, 31765));
     });
   });
 

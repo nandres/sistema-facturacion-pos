@@ -214,7 +214,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
       await window.api.ticket.notaCredito({
         id_venta: detalle.venta.id_venta,
         fecha_hora: detalle.venta.fecha_hora,
-        total_pagado: totalDev,
+        total_pagado: r.data.total_devuelto,
         monto_recibido: 0,
         vuelto: 0,
         tipo_pago: detalle.venta.tipo_pago,

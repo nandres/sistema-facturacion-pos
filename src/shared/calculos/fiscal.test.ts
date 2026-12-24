@@ -135,6 +135,28 @@ describe('calcularTotal y calcularDescuentoTotal', () => {
   });
 });
 
+// Lo pesado da fracciones de guaraní, y encima en coma flotante: 0,351 kg a
+// 90.500 son 31.765,5 y la cuenta da 31765.499999999996. Ese número viajaba tal
+// cual: la pantalla mostraba uno, la base calculaba otro y rechazaba la venta.
+describe('calcularTotal con productos pesados', () => {
+  const pesado = (cantidad: number, precio_unitario: number): LineaFiscal => ({ cantidad, precio_unitario, iva: 10 });
+
+  it.each([
+    ['0,351 kg a 90.500', [pesado(0.351, 90500)], 31765],
+    ['1,001 kg a 500', [pesado(1.001, 500)], 500],
+    ['0,351 kg a 90.500 y 0,123 kg a 97.500', [pesado(0.351, 90500), pesado(0.123, 97500)], 43758],
+    ['0,351 kg a 12.400', [pesado(0.351, 12400)], 4352],
+    ['0,350 kg a 90.500', [pesado(0.35, 90500)], 31675],
+  ])('%s da guaraníes enteros', (_caso, carrito, total) => {
+    expect(calcularTotal(carrito)).toBe(total);
+  });
+
+  it('redondea una sola vez, al final, y no en cada producto', () => {
+    // Son 10,4 + 10,4 + 10,4 = 31,2. De a uno serían 10 + 10 + 10 = 30.
+    expect(calcularTotal([pesado(0.104, 100), pesado(0.104, 100), pesado(0.104, 100)])).toBe(31);
+  });
+});
+
 describe('ivaPorTasaSinCeros', () => {
   it('saca las tasas en cero, que el ticket imprimía como «IVA 0%: 0»', () => {
     const carrito: LineaFiscal[] = [

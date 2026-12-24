@@ -58,9 +58,15 @@ export function descuentoLinea(l: LineaFiscal): number {
   return l.envase && l.envase.trajo ? l.envase.precio * l.cantidad : 0;
 }
 
-/** Total a pagar del carrito. */
+/**
+ * Total a pagar del carrito, en guaraníes enteros.
+ *
+ * Lo que se vende por peso da fracciones: 0,351 kg a 90.500 son 31.765,5. Este
+ * número es el que se muestra, se cobra, se imprime y se guarda, y tiene que ser
+ * el mismo en todos lados. Se redondea una sola vez, al final.
+ */
 export function calcularTotal(lineas: readonly LineaFiscal[]): number {
-  return lineas.reduce((acc, l) => acc + montoLinea(l), 0);
+  return Math.round(lineas.reduce((acc, l) => acc + montoLinea(l), 0));
 }
 
 /** Suma de los envases devueltos. */
@@ -99,7 +105,8 @@ export interface BasePorTasa {
  *
  * `exentas + cinco + diez` tiene que dar **exactamente** el total a pagar: es
  * lo primero que cualquiera cruza al mirar el recuadro, y por eso las tres
- * salen de `montoLinea`.
+ * salen de `montoLinea`. No se redondean acá: con productos por peso se apartan
+ * del total en la fracción de guaraní que redondea `calcularTotal`.
  */
 export function calcularBasePorTasa(lineas: readonly LineaFiscal[]): BasePorTasa {
   const base: BasePorTasa = { exentas: 0, cinco: 0, diez: 0 };

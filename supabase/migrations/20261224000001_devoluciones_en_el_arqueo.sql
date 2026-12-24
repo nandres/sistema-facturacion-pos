@@ -34,6 +34,11 @@
 --     no lo manda y se usa la sugerencia de `medio_devolucion_sugerido`. Solo el
 --     efectivo mueve el cajón, y `credito` baja la deuda del cliente.
 --
+--   * CUÁNTO. Devolver todo, junto o de a uno, da justo lo que se cobró. Lo que
+--     se vende por peso trae fracciones de guaraní: se redondea lo devuelto
+--     hasta el momento, y no cada devolución por su lado, que terminaba en algún
+--     guaraní de más o de menos.
+--
 --   * LA VENTA ANULADA DEL MISMO TURNO. `cerrar_caja` deja de contarla, o sea
 --     que su efectivo ya sale de la suma. Se anota la diferencia entre eso y lo
 --     que de verdad salió, que casi siempre es cero.
@@ -481,7 +486,8 @@ DECLARE
     v_id_venta      bigint;
     v_venta         public.ventas;
     v_id_devolucion bigint;
-    v_total         numeric(12,0) := 0;
+    v_total         numeric := 0;  -- NUEVO: sin escala, para no redondear en cada suma
+    v_acumulado     numeric;       -- NUEVO: todo lo devuelto de la venta, sin redondear
     v_linea         jsonb;
     v_codigo        text;
     v_cantidad      numeric(10,3);
@@ -549,6 +555,15 @@ BEGIN
                  + (v_linea->>'cantidad')::numeric(10,3)
                  * (v_linea->>'precio_unitario')::numeric(12,0);
     END LOOP;
+
+    -- NUEVO: se redondea el acumulado, sin pasar de lo que se cobró, y se devuelve
+    -- lo que falta para llegar ahí.
+    SELECT v_total + COALESCE(SUM(dd.cantidad * dd.precio_unitario), 0) INTO v_acumulado
+      FROM public.detalle_devoluciones dd
+      JOIN public.devoluciones dv ON dv.id_devolucion = dd.id_devolucion
+     WHERE dv.id_venta = v_id_venta;
+    v_total := GREATEST(0, LEAST(round(v_acumulado), v_venta.total_pagado) - COALESCE((
+        SELECT SUM(dv.total_devuelto) FROM public.devoluciones dv WHERE dv.id_venta = v_id_venta), 0));
 
     INSERT INTO public.devoluciones (id_venta, id_usuario, motivo, total_devuelto, medio_devolucion)
     VALUES (
