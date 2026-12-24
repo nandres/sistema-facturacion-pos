@@ -50,6 +50,7 @@ function stubApi(productos: Producto[] = [yerba]) {
     },
     productos: {
       obtener: (codigo: string) => ok(productos.find((p) => p.codigo_barras === codigo) ?? null),
+      releer: (codigo: string) => ok(productos.find((p) => p.codigo_barras === codigo) ?? null),
       buscar: () => ok([]),
       listarPorCategoria: (id: number) => ok(productos.filter((p) => p.id_categoria === id)),
     },
@@ -162,6 +163,48 @@ describe('VentaPOS — la lectura de codigos', () => {
 
     await waitFor(() => expect(inputEscaneo().value).toBe(''));
     expect(lineasConCodigo('7790001')).toBe(0);
+  });
+});
+
+// Sin internet no todas las búsquedas tardan lo mismo: la de antes puede contestar
+// después que la de ahora, o cuando el producto ya se escaneó.
+describe('VentaPOS — la búsqueda por nombre', () => {
+  const yema: Producto = { ...yerba, codigo_barras: '7790002', nombre: 'Yema en polvo' };
+
+  /** Busca `texto` y devuelve cómo hacer que llegue la respuesta. */
+  async function buscar(usuario: ReturnType<typeof userEvent.setup>, texto: string) {
+    let contestar = (_encontrados: Producto[]): void => undefined;
+    const pedido = vi.fn((_que: string) => new Promise<{ ok: true; data: Producto[] }>((listo) => {
+      contestar = (data) => listo({ ok: true, data });
+    }));
+    window.api.productos.buscar = pedido;
+    await usuario.type(inputEscaneo(), texto);
+    await waitFor(() => expect(pedido).toHaveBeenCalledTimes(1));
+    return (...encontrados: Producto[]) => act(async () => contestar(encontrados));
+  }
+
+  it('una respuesta que llega tarde no pisa a la de lo que se busca ahora', async () => {
+    const usuario = userEvent.setup();
+    montar();
+    const contestarYe = await buscar(usuario, 'ye');
+    const contestarYerba = await buscar(usuario, 'rba');
+
+    await contestarYerba(yerba);
+    await contestarYe(yema, yerba);
+    expect(screen.getByRole('button', { name: /Yerba Kurupí/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Yema en polvo/ })).not.toBeInTheDocument();
+  });
+
+  it('ni abre la lista si mientras tanto se escaneó', async () => {
+    const usuario = userEvent.setup();
+    montar();
+    const contestar = await buscar(usuario, 'ye');
+    await usuario.clear(inputEscaneo());
+    await escanear(usuario, '7790001');
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+
+    await contestar(yema, yerba);
+    expect(screen.queryByRole('button', { name: /Yema en polvo/ })).not.toBeInTheDocument();
   });
 });
 
@@ -757,6 +800,31 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
 
     expect(caja.registrar.mock.calls[1][0].lineas[0].cantidad).toBe(2);
     expect(caja.cabecera(1).referencia_externa).not.toBe(caja.cabecera(0).referencia_externa);
+  });
+
+  // Antes de mandar la venta se relee el precio de cada línea. Sin conexión,
+  // `obtener` contesta con el catálogo guardado, que puede ser de antes del cambio:
+  // corregir con eso sería cobrar el precio viejo.
+  it('si el precio cambió en la base, avisa y lo corrige en vez de cobrar', async () => {
+    const caja = await montarConVenta();
+    window.api.productos.releer = () => ok({ ...yerba, precio_venta: 21000 });
+
+    await caja.pagarJusto();
+    await caja.usuario.click(screen.getByRole('button', { name: /^COBRAR/ }));
+
+    expect(await screen.findByText(/^Cambio el precio de Yerba Kurupí 1kg/)).toBeInTheDocument();
+    expect(caja.registrar).not.toHaveBeenCalled();
+  });
+
+  it('sin conexión se cobra el precio que se ve, no el del catálogo guardado', async () => {
+    const caja = await montarConVenta();
+    window.api.productos.obtener = () => ok({ ...yerba, precio_venta: 15000 });
+    window.api.productos.releer = falla;
+
+    await caja.pagarJusto();
+    await caja.cobrar();
+
+    expect(caja.cabecera(0).total_pagado).toBe(18000);
   });
 
   // Dos clientes seguidos que llevan lo mismo son dos ventas.

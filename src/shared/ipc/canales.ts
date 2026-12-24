@@ -9,6 +9,7 @@
 // de aca. Si agregas un canal, va tambien el tipo en shared/types/api.ts.
 export const CANALES = {
   productosObtener: 'productos:obtener',
+  productosReleer: 'productos:releer',
   productosBuscar: 'productos:buscar',
   ventasRegistrar: 'ventas:registrar',
   ticketImprimir: 'ticket:imprimir',

@@ -16,6 +16,8 @@ const api: ApiPOS = {
   productos: {
     obtener: (codigoBarras: string) =>
       ipcRenderer.invoke(CANALES.productosObtener, codigoBarras) as Promise<Resultado<Producto>>,
+    releer: (codigoBarras: string) =>
+      ipcRenderer.invoke(CANALES.productosReleer, codigoBarras) as Promise<Resultado<Producto>>,
     buscar: (query: string) =>
       ipcRenderer.invoke(CANALES.productosBuscar, query) as Promise<Resultado<Producto[]>>,
     generarCodigo: (seed?: number) =>

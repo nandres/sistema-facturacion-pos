@@ -1,5 +1,5 @@
 import { obtenerClienteSupabase } from './baseService';
-import { conRespaldo, getProductoCache, getProductosDeCategoriaCache } from './offlineService';
+import { buscarProductosCache, conRespaldo, getProductoCache, getProductosDeCategoriaCache } from './offlineService';
 import { FILAS_POR_CONSULTA, leerTodas } from './ventaHistorialService';
 import type {
   Producto,
@@ -18,30 +18,34 @@ export class ProductoNoEncontradoError extends Error {
   }
 }
 
-export async function obtenerProducto(
-  codigoBarras: string,
-): Promise<Producto | null> {
-  try {
-    const supabase = obtenerClienteSupabase();
-    const { data, error } = await supabase
-      .from(TABLA)
-      .select('*')
-      .eq('codigo_barras', codigoBarras)
-      .maybeSingle();
+async function leerProducto(codigoBarras: string, corte: AbortSignal): Promise<Producto | null> {
+  const supabase = obtenerClienteSupabase();
+  const { data, error } = await supabase
+    .from(TABLA)
+    .select('*')
+    .eq('codigo_barras', codigoBarras)
+    .retry(false)
+    .abortSignal(corte)
+    .maybeSingle();
 
-    if (error) {
-      throw new Error(`Error al consultar producto ${codigoBarras}: ${error.message}`);
-    }
-    return (data as Producto | null) ?? null;
-  } catch (err) {
-    const fromCache = getProductoCache(codigoBarras);
-    if (fromCache) {
-      console.warn(`[productoService] fallback a caché para ${codigoBarras}`);
-      return fromCache;
-    }
-    console.error(`[productoService.obtenerProducto:${codigoBarras}]`, err);
-    throw err;
+  if (error) {
+    throw new Error(`Error al consultar producto ${codigoBarras}: ${error.message}`);
   }
+  return (data as Producto | null) ?? null;
+}
+
+/** El producto que se escanea. Sin conexión, el del catálogo guardado. */
+export async function obtenerProducto(codigoBarras: string): Promise<Producto | null> {
+  return conRespaldo((corte) => leerProducto(codigoBarras, corte), () => getProductoCache(codigoBarras));
+}
+
+/**
+ * El producto como está ahora en la base, para corregir el precio al cobrar. Sin
+ * conexión falla: el catálogo guardado puede ser de antes de que el precio
+ * cambiara, y se cobraría el viejo.
+ */
+export async function releerProducto(codigoBarras: string): Promise<Producto | null> {
+  return conRespaldo((corte) => leerProducto(codigoBarras, corte), () => null);
 }
 
 // Variante que tira ProductoNoEncontradoError si no existe. Útil en
@@ -111,22 +115,25 @@ export async function listarProductosPorCategoria(idCategoria: number): Promise<
 
 // Busqueda para el desplegable de caja. Va contra la base para que el precio y
 // el stock sean los de este momento: el cajero puede agregar la linea desde
-// aca, y una lectura vieja se cobra mal. Si no hay conexion, quien llama cae
-// al cache (ver ipc/index.ts).
+// aca, y una lectura vieja se cobra mal. Sin conexion, el catalogo guardado.
 export async function buscarProductos(termino: string, limite = 8): Promise<Producto[]> {
   const t = termino.trim();
   if (t === '') return [];
-  const supabase = obtenerClienteSupabase();
-  const patron = patronBusqueda(t);
-  const { data, error } = await supabase
-    .from(TABLA)
-    .select('*')
-    .eq('activo', true)
-    .or(`nombre.ilike.${patron},codigo_barras.ilike.${patron}`)
-    .order('nombre', { ascending: true })
-    .limit(limite);
-  if (error) throw new Error(`Error al buscar productos: ${error.message}`);
-  return (data ?? []) as Producto[];
+  return conRespaldo(async (corte) => {
+    const supabase = obtenerClienteSupabase();
+    const patron = patronBusqueda(t);
+    const { data, error } = await supabase
+      .from(TABLA)
+      .select('*')
+      .eq('activo', true)
+      .or(`nombre.ilike.${patron},codigo_barras.ilike.${patron}`)
+      .order('nombre', { ascending: true })
+      .limit(limite)
+      .retry(false)
+      .abortSignal(corte);
+    if (error) throw new Error(`Error al buscar productos: ${error.message}`);
+    return (data ?? []) as Producto[];
+  }, () => buscarProductosCache(t));
 }
 
 export async function eliminarProducto(codigoBarras: string): Promise<void> {

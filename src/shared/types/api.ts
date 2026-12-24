@@ -26,6 +26,8 @@ export interface ApiPOS {
   };
   productos: {
     obtener(codigoBarras: string): Promise<Resultado<Producto>>;
+    /** Como `obtener`, pero siempre de la base: sin conexión falla. */
+    releer(codigoBarras: string): Promise<Resultado<Producto>>;
     buscar(query: string): Promise<Resultado<Producto[]>>;
     generarCodigo(seed?: number): Promise<Resultado<string>>;
     imprimirEtiqueta(datos: { codigo: string; nombre: string; precio: number }): Promise<Resultado<null>>;
