@@ -31,6 +31,7 @@ export interface ApiPOS {
     imprimirEtiqueta(datos: { codigo: string; nombre: string; precio: number }): Promise<Resultado<null>>;
     actualizarCodigo(codigoActual: string, nuevoCodigo: string): Promise<Resultado<null>>;
     listar(termino?: string): Promise<Resultado<Producto[]>>;
+    listarPorCategoria(idCategoria: number): Promise<Resultado<Producto[]>>;
     actualizar(codigoBarras: string, cambios: ActualizarProductoInput): Promise<Resultado<null>>;
     crear(input: CrearProductoInput): Promise<Resultado<Producto>>;
     eliminar(codigoBarras: string): Promise<Resultado<null>>;

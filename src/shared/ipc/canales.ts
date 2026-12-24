@@ -58,6 +58,7 @@ export const CANALES = {
   productosImprimirEtiqueta: 'productos:imprimir-etiqueta',
   productosActualizarCodigo: 'productos:actualizar-codigo',
   productosListar: 'productos:listar',
+  productosListarPorCategoria: 'productos:listar-por-categoria',
   productosActualizar: 'productos:actualizar',
   productosCrear: 'productos:crear',
   productosEliminar: 'productos:eliminar',

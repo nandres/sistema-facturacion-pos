@@ -30,9 +30,10 @@ export function useEscaner() {
 
   /** `*` entra en modo cantidad: lo tipeado deja de ser un código. */
   const [modoCantidad, setModoCantidad] = useState(false);
-  /** En modo báscula lo tipeado es el peso en gramos del próximo producto. */
+  /** En modo báscula se tipea el peso en gramos y después se escanea el producto. */
   const [modoBascula, setModoBascula] = useState(false);
   const [pesoPendiente, setPesoPendiente] = useState<number | null>(null);
+  const esperandoPeso = modoBascula && pesoPendiente === null;
 
   // Búsqueda por nombre: se dispara sola cuando lo tipeado tiene letras.
   const [sugerencias, setSugerencias] = useState<Producto[]>([]);
@@ -53,7 +54,7 @@ export function useEscaner() {
     codigoEscaneo, setCodigoEscaneo,
     modoCantidad, setModoCantidad,
     modoBascula, setModoBascula,
-    pesoPendiente, setPesoPendiente,
+    pesoPendiente, setPesoPendiente, esperandoPeso,
     sugerencias, setSugerencias,
     indiceSeleccionado, setIndiceSeleccionado,
     dropdownAbierto, setDropdownAbierto,

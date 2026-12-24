@@ -1,6 +1,6 @@
 import { ipcMain, dialog, BrowserWindow } from 'electron';
 import { writeFile } from 'node:fs/promises';
-import { obtenerProducto, buscarProductos, actualizarCodigoBarras, listarProductos, actualizarProducto, crearProducto, eliminarProducto, type CrearProductoInput } from '../services/productoService';
+import { obtenerProducto, buscarProductos, actualizarCodigoBarras, listarProductos, listarProductosPorCategoria, actualizarProducto, crearProducto, eliminarProducto, type CrearProductoInput } from '../services/productoService';
 import { registrarVenta, type VentaInput } from '../services/ventaService';
 import { imprimirTicket, imprimirNotaCredito, imprimirTicketZ, generarCodigoEAN13, imprimirEtiquetaCodigo, testImpresora } from '../services/ticketeraService';
 import { listarVentas, obtenerDetalleVenta, anularVenta, totalVendidoHoy } from '../services/ventaHistorialService';
@@ -340,6 +340,11 @@ export function registrarHandlersIPC(): void {
 
   registrar(CANALES.productosListar, async (termino?: string) => {
     const data = await listarProductos(termino);
+    return data;
+  });
+
+  registrar(CANALES.productosListarPorCategoria, async (idCategoria: number) => {
+    const data = await listarProductosPorCategoria(idCategoria);
     return data;
   });
 
