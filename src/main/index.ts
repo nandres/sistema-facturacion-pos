@@ -122,10 +122,19 @@ app.on('before-quit', (e) => {
   if (cerrando) return;
   e.preventDefault();
   cerrando = true;
-  import('./services/backupService').then(async ({ realizarBackup }) => {
+  import('./services/backupService').then(async ({ respaldarAlCerrar }) => {
     try {
-      await realizarBackup();
+      await respaldarAlCerrar();
     } catch { /* backup no crítico */ }
     app.quit();
   });
+});
+
+// Si la vuelven a abrir mientras termina el respaldo del cierre, se corta ahí y
+// abre: al abrir se hace otro. Sin esto no pasa nada, porque la que se está yendo
+// todavía figura como la única instancia.
+app.on('second-instance', () => {
+  if (!cerrando) return;
+  app.relaunch();
+  app.exit(0);
 });
