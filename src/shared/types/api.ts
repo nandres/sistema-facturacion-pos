@@ -38,6 +38,8 @@ export interface ApiPOS {
   ventas: {
     registrar(input: VentaInput): Promise<Resultado<VentaConLineas>>;
     listar(desde?: string, hasta?: string, idUsuario?: number): Promise<Resultado<VentaResumen[]>>;
+    /** Suma de las ventas activas de ese cajero en el día, según el reloj de la caja. */
+    vendidoHoy(idUsuario: number): Promise<Resultado<number>>;
     detalle(idVenta: number): Promise<Resultado<VentaDetalle | null>>;
     anular(idVenta: number): Promise<Resultado<Venta>>;
   };

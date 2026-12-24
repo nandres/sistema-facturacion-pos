@@ -15,6 +15,7 @@ export const CANALES = {
   ticketNotaCredito: 'ticket:nota-credito',
   ticketArqueoZ: 'ticket:arqueo-z',
   ventasListar: 'ventas:listar',
+  ventasVendidoHoy: 'ventas:vendido-hoy',
   ventasDetalle: 'ventas:detalle',
   ventasAnular: 'ventas:anular',
   cajaAbrir: 'caja:abrir',

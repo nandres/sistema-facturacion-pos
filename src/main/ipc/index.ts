@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { obtenerProducto, buscarProductos, actualizarCodigoBarras, listarProductos, actualizarProducto, crearProducto, eliminarProducto, type CrearProductoInput } from '../services/productoService';
 import { registrarVenta, type VentaInput } from '../services/ventaService';
 import { imprimirTicket, imprimirNotaCredito, imprimirTicketZ, generarCodigoEAN13, imprimirEtiquetaCodigo, testImpresora } from '../services/ticketeraService';
-import { listarVentas, obtenerDetalleVenta, anularVenta } from '../services/ventaHistorialService';
+import { listarVentas, obtenerDetalleVenta, anularVenta, totalVendidoHoy } from '../services/ventaHistorialService';
 import { abrirCaja, cerrarCaja, obtenerArqueoAbierto, obtenerResumenTurno, listarArqueos } from '../services/arqueoCajaService';
 import { autenticar, cerrarSesionUsuario } from '../services/usuarioService';
 import { obtenerStockCritico } from '../services/stockService';
@@ -79,6 +79,11 @@ export function registrarHandlersIPC(): void {
   registrar(CANALES.ventasListar, async (desde?: string, hasta?: string, idUsuario?: number) => {
     const ventas = await listarVentas(desde, hasta, idUsuario);
     return ventas;
+  });
+
+  registrar(CANALES.ventasVendidoHoy, async (idUsuario: number) => {
+    const total = await totalVendidoHoy(idUsuario);
+    return total;
   });
 
   registrar(CANALES.ventasDetalle, async (idVenta: number) => {

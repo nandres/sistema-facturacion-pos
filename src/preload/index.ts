@@ -38,6 +38,8 @@ const api: ApiPOS = {
       ipcRenderer.invoke(CANALES.ventasRegistrar, input) as Promise<Resultado<VentaConLineas>>,
     listar: (desde?: string, hasta?: string, idUsuario?: number) =>
       ipcRenderer.invoke(CANALES.ventasListar, desde, hasta, idUsuario) as Promise<Resultado<VentaResumen[]>>,
+    vendidoHoy: (idUsuario: number) =>
+      ipcRenderer.invoke(CANALES.ventasVendidoHoy, idUsuario) as Promise<Resultado<number>>,
     detalle: (idVenta: number) =>
       ipcRenderer.invoke(CANALES.ventasDetalle, idVenta) as Promise<Resultado<VentaDetalle | null>>,
     anular: (idVenta: number) =>
