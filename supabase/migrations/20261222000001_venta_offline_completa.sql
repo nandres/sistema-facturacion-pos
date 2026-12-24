@@ -45,6 +45,14 @@
 -- línea no cambia nada: manda el token.
 --
 -- ---------------------------------------------------------------------------
+-- EL TOTAL DE LO QUE SE VENDE POR PESO
+--
+-- 0,351 kg a 90.500 son 31.765,5. La caja cobra 31.765 y la función calculaba
+-- 31.766, porque redondeaba al sumar cada línea: rechazaba la venta con P0002.
+-- Ahora suma sin redondear y acepta el total si la diferencia es menor a un
+-- guaraní, también el de las 1.1.0, que lo mandan con los decimales.
+--
+-- ---------------------------------------------------------------------------
 -- EL ARQUEO DE UN TURNO YA CERRADO NO SE TOCA
 --
 -- Una venta que llega después del cierre no entra en ningún arqueo. El cierre
@@ -119,7 +127,7 @@ AS $$
 declare
     v_id_venta            bigint;
     v_total_declarado     numeric(12,0);
-    v_total_calculado     numeric(12,0) := 0;
+    v_total_calculado     numeric := 0;   -- NUEVO: sin escala, para no redondear en cada suma
     v_linea               jsonb;
     v_pago                jsonb;
     v_codigo_barras       text;
@@ -178,7 +186,8 @@ begin
 
         v_total_declarado := (p_venta->'cabecera'->>'total_pagado')::numeric(12,0);
 
-        if v_total_calculado <> v_total_declarado then
+        -- NUEVO: menos de un guaraní es el redondeo de lo que se vende por peso.
+        if abs(v_total_calculado - v_total_declarado) >= 1 then
             raise exception 'Total declarado (%) no coincide con suma de líneas (%)',
                             v_total_declarado, v_total_calculado
                 using errcode = 'P0002',

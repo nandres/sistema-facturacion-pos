@@ -384,7 +384,68 @@ BEGIN
 END
 $detalle$;
 
--- ── 9. Los permisos ─────────────────────────────────────────────────────────
+-- ── 9. Lo que se vendió por peso ────────────────────────────────────────────
+--
+-- Devolverlo, junto o de a uno, tiene que dar justo lo que se cobró. En una venta
+-- los dos productos redondean para arriba (31.765,5 y 11.992,5) y en la otra para
+-- abajo (31.730,4 y 11.390,4).
+
+INSERT INTO public.productos (codigo_barras, nombre, precio_venta, precio_costo, stock, iva)
+VALUES ('PRUEBA-QUESO', 'Queso de prueba', 90500, 70000, 1000, 10),
+       ('PRUEBA-JAMON', 'Jamón de prueba', 97500, 70000, 1000, 10);
+
+DO $peso$
+DECLARE
+    c       record;
+    p       jsonb;
+    v_caso  text;
+    v_queso jsonb;
+    v_jamon jsonb;
+    v_u bigint;
+    v_a bigint;
+    v_c bigint;
+    v_v bigint;
+BEGIN
+    FOR c IN
+        SELECT * FROM (VALUES
+            ('para arriba', 90500, 0.123, 97500, 43758),
+            ('para abajo',  90400, 0.126, 90400, 43121)
+        ) AS v(redondea, precio_queso, kilos_jamon, precio_jamon, total),
+        (VALUES ('efectivo'), ('credito')) AS m(tipo),
+        (VALUES ('todo'), ('de a uno')) AS d(como)
+    LOOP
+        v_caso  := format('por peso %s, %s, %s', c.redondea, c.tipo, c.como);
+        v_queso := jsonb_build_object('codigo_barras', 'PRUEBA-QUESO', 'cantidad', 0.351, 'precio_unitario', c.precio_queso);
+        v_jamon := jsonb_build_object('codigo_barras', 'PRUEBA-JAMON', 'cantidad', c.kilos_jamon, 'precio_unitario', c.precio_jamon);
+        v_u := pg_temp.usuario(v_caso);
+        v_a := (public.abrir_caja(100000, v_u)->>'id_arqueo')::bigint;
+        INSERT INTO public.clientes (nombre, limite_credito, saldo_deudor)
+        VALUES ('Cliente ' || v_caso, 1000000, 50000) RETURNING id_cliente INTO v_c;
+        v_v := (public.registrar_venta_sesion(jsonb_build_object(
+            'cabecera', jsonb_build_object(
+                'total_pagado', c.total, 'monto_recibido', c.total, 'tipo_pago', c.tipo, 'id_usuario', v_u,
+                'id_cliente', CASE c.tipo WHEN 'credito' THEN v_c END,
+                'pagos', jsonb_build_array(jsonb_build_object('medio_pago', c.tipo, 'monto', c.total))),
+            'lineas', jsonb_build_array(v_queso, v_jamon)
+        ))->'venta'->>'id_venta')::bigint;
+
+        FOR p IN SELECT * FROM jsonb_array_elements(CASE c.como
+            WHEN 'todo' THEN jsonb_build_array(jsonb_build_array(v_queso, v_jamon))
+            ELSE jsonb_build_array(jsonb_build_array(v_queso), jsonb_build_array(v_jamon)) END)
+        LOOP
+            PERFORM public.crear_devolucion(jsonb_build_object('id_venta', v_v, 'id_usuario', v_u, 'lineas', p));
+        END LOOP;
+
+        PERFORM pg_temp.verificar(v_caso || ': se devuelve lo cobrado', c.total::text,
+            (SELECT sum(total_devuelto)::text FROM public.devoluciones WHERE id_venta = v_v));
+        PERFORM pg_temp.verificar(v_caso || ': la deuda queda como estaba', '50000',
+            (SELECT saldo_deudor::text FROM public.clientes WHERE id_cliente = v_c));
+        PERFORM pg_temp.cerrar(v_caso, v_a, v_u, 100000);
+    END LOOP;
+END
+$peso$;
+
+-- ── 10. Los permisos ────────────────────────────────────────────────────────
 
 SELECT pg_temp.verificar('permisos: ' || f.rol || ' en ' || f.funcion, f.puede::text,
            has_function_privilege(f.rol, to_regprocedure('public.' || f.funcion), 'EXECUTE')::text)
