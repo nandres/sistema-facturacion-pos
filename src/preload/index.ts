@@ -26,6 +26,8 @@ const api: ApiPOS = {
       ipcRenderer.invoke(CANALES.productosActualizarCodigo, codigoActual, nuevoCodigo) as Promise<Resultado<null>>,
     listar: (termino?: string) =>
       ipcRenderer.invoke(CANALES.productosListar, termino) as Promise<Resultado<Producto[]>>,
+    listarPorCategoria: (idCategoria: number) =>
+      ipcRenderer.invoke(CANALES.productosListarPorCategoria, idCategoria) as Promise<Resultado<Producto[]>>,
     actualizar: (codigoBarras: string, cambios: Record<string, unknown>) =>
       ipcRenderer.invoke(CANALES.productosActualizar, codigoBarras, cambios) as Promise<Resultado<null>>,
     crear: (input: { codigo_barras: string; nombre: string; precio_venta: number; precio_costo: number; stock: number; iva: number }) =>

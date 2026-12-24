@@ -1,6 +1,7 @@
 import Store from 'electron-store';
 import { obtenerClienteSupabase } from './supabaseClient';
 import { obtenerConexion } from './configService';
+import { FILAS_POR_CONSULTA, leerTodas } from './ventaHistorialService';
 import type { Producto } from '../../shared/types/productos';
 import type { VentaInput, VentaConLineas, VentaPendiente, VentaFallida } from '../../shared/types/ventas';
 
@@ -78,13 +79,18 @@ export async function cacheProductos(force = false): Promise<void> {
   if (!force && !cacheVencido()) return;
   try {
     const supabase = obtenerClienteSupabase();
-    // Solo productos activos: los dados de baja no deben aparecer en caja.
-    const { data, error } = await supabase.from('productos').select('*').eq('activo', true);
-    if (error) throw error;
-    if (data) {
-      store.set('productos', data as Producto[]);
-      store.set('ultimaActualizacion', new Date().toISOString());
-    }
+    // Solo productos activos: los dados de baja no deben aparecer en caja. Pero
+    // todos: sin conexion, el que no este aca no se puede vender.
+    const productos = await leerTodas<Producto, string>('los productos', (p) => p.codigo_barras, (despuesDe) =>
+      supabase
+        .from('productos')
+        .select('*')
+        .eq('activo', true)
+        .gt('codigo_barras', despuesDe)
+        .order('codigo_barras', { ascending: true })
+        .limit(FILAS_POR_CONSULTA), '');
+    store.set('productos', productos);
+    store.set('ultimaActualizacion', new Date().toISOString());
   } catch (err) {
     console.error('[offlineService.cacheProductos]', err);
   }

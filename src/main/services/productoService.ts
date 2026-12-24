@@ -1,5 +1,6 @@
 import { obtenerClienteSupabase } from './baseService';
 import { getProductoCache } from './offlineService';
+import { FILAS_POR_CONSULTA, leerTodas } from './ventaHistorialService';
 import type {
   Producto,
   CrearProductoInput,
@@ -84,6 +85,21 @@ export async function listarProductos(termino?: string): Promise<Producto[]> {
   const { data, error } = await query;
   if (error) throw new Error(`Error al listar productos: ${error.message}`);
   return (data ?? []) as Producto[];
+}
+
+/** Los productos activos de un rubro. Todos: `listarProductos` corta en 1.000. */
+export async function listarProductosPorCategoria(idCategoria: number): Promise<Producto[]> {
+  const supabase = obtenerClienteSupabase();
+  const productos = await leerTodas<Producto, string>('los productos del rubro', (p) => p.codigo_barras, (despuesDe) =>
+    supabase
+      .from(TABLA)
+      .select('*')
+      .eq('activo', true)
+      .eq('id_categoria', idCategoria)
+      .gt('codigo_barras', despuesDe)
+      .order('codigo_barras', { ascending: true })
+      .limit(FILAS_POR_CONSULTA), '');
+  return productos.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 }
 
 // Busqueda para el desplegable de caja. Va contra la base para que el precio y

@@ -28,6 +28,10 @@ describe('pesoDesdeGramos', () => {
     expect(pesoDesdeGramos('')).toBeNull();
   });
 
+  it.each(['12345670', '7790001234567', '0000012345670'])('un código de barras no es un peso: %s', (codigo) => {
+    expect(pesoDesdeGramos(codigo)).toBeNull();
+  });
+
   it('corta en el primer caracter no numerico', () => {
     // Comportamiento conservado: una lectura mal terminada del lector puede
     // dejar basura al final, y 1500 gramos siguen siendo 1500 gramos.

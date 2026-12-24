@@ -87,7 +87,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     codigoEscaneo, setCodigoEscaneo,
     modoCantidad, setModoCantidad,
     modoBascula, setModoBascula,
-    pesoPendiente, setPesoPendiente,
+    pesoPendiente, setPesoPendiente, esperandoPeso,
     sugerencias, setSugerencias,
     indiceSeleccionado, setIndiceSeleccionado,
     dropdownAbierto, setDropdownAbierto,
@@ -127,6 +127,10 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const [productosPorCat, setProductosPorCat] = useState<Producto[]>([]);
   const [catCargando, setCatCargando] = useState(false);
   const [mostrarBrowser, setMostrarBrowser] = useState(false);
+  const rubroRef = useRef<number | null>(null);
+
+  const basculaRef = useRef(modoBascula);
+  basculaRef.current = modoBascula;
 
   // Venta a credito, cliente y cabecera fiscal. RUC y razon social son el
   // selector de cliente puesto arriba: cuando se elige un cliente se llenan
@@ -365,20 +369,26 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       return;
     }
 
-    // Modo báscula: el valor ingresado es el peso en gramos
-    if (modoBascula) {
+    setCodigoEscaneo('');
+
+    // Modo báscula: primero el peso en gramos. Con el peso puesto, lo que llega
+    // es el producto.
+    if (esperandoPeso) {
       const pesoKg = pesoDesdeGramos(codigo);
       if (pesoKg !== null) {
         setPesoPendiente(pesoKg);
         setMensajeInfo(`Peso capturado: ${pesoKg.toFixed(3)} kg. Escanee el producto.`);
-        setCodigoEscaneo('');
       } else {
         setMensajeError('Peso inválido. Ingrese el peso en gramos (ej: 1500 = 1.5 kg).');
       }
       return;
     }
 
-    setCodigoEscaneo('');
+    // El peso se aparta antes de consultar: lo que se tipee mientras la base
+    // contesta ya es del producto siguiente.
+    const peso = pesoPendiente;
+    setPesoPendiente(null);
+    let agregado = false;
 
     try {
       const respuesta = await window.api.productos.obtener(codigo);
@@ -388,28 +398,40 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       }
       const producto = respuesta.data;
       if (!producto) {
+        // Un número corto que no es de ningún producto es otro peso, para
+        // corregir el primero. No se adivina: se cobraría por un peso equivocado.
+        if (peso !== null && pesoDesdeGramos(codigo) !== null) {
+          setMensajeError(`No hay un producto con el código ${codigo}. Para corregir el peso, apague y encienda la báscula.`);
+          return;
+        }
         setCodigoCrearProducto(codigo);
         setEditorAbierto(true);
         return;
       }
       setCodigoCrearProducto(null);
-      agregarAlCarrito(producto);
+      agregado = agregarAlCarrito(producto, peso);
     } catch (err) {
       console.error('[VentaPOS.manejarEscaneo]', err);
       setMensajeError('Error al consultar el producto.');
     } finally {
+      // Si no se agregó nada, el peso sigue esperando su producto, salvo que
+      // mientras tanto hayan apagado la báscula.
+      if (!agregado && basculaRef.current === modoBascula) setPesoPendiente((siguiente) => siguiente ?? peso);
       refocarEscaneo();
     }
   }
 
-  function agregarAlCarrito(producto: Producto) {
+  /** El que se elige en Rubros o en el desplegable. */
+  function agregarElegido(producto: Producto) {
+    if (agregarAlCarrito(producto, pesoPendiente)) setPesoPendiente(null);
+  }
+
+  /** Agrega una unidad, o los kilos de `peso`. Devuelve si había stock. */
+  function agregarAlCarrito(producto: Producto, peso: number | null): boolean {
     if (producto.stock <= 0) {
       setMensajeError(`Sin stock: ${producto.nombre}`);
-      return;
+      return false;
     }
-
-    const cantidadBascula = pesoPendiente !== null ? pesoPendiente : 1;
-    if (pesoPendiente !== null) setPesoPendiente(null);
 
     playScan();
 
@@ -421,7 +443,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     // Se calcula sobre `prev`, no sobre `carrito`: el lector dispara rapido y
     // dos lecturas seguidas pueden caer en el mismo lote de React.
     setCarrito((prev) => {
-      const r = agregarLinea(prev, producto, cantidadBascula);
+      const r = agregarLinea(prev, producto, peso ?? 1);
       if (!r.ok) {
         setMensajeError(`Stock insuficiente para ${r.nombre} (disponible: ${r.disponible}).`);
         return prev;
@@ -429,6 +451,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       return r.carrito;
     });
     setMensajeInfo(`Agregado: ${producto.nombre}`);
+    return true;
   }
 
   function cambiarCantidad(codigo: string, delta: number) {
@@ -450,13 +473,17 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
   async function cargarProductosPorCategoria(id: number | null) {
     setCatSeleccionada(id);
+    rubroRef.current = id;
     if (id === null) { setProductosPorCat([]); setMostrarBrowser(false); return; }
     setCatCargando(true);
     try {
-      const r = await window.api.productos.listar();
-      if (r.ok) setProductosPorCat(r.data.filter((p) => p.id_categoria === id));
+      const r = await window.api.productos.listarPorCategoria(id);
+      // Un rubro grande tarda más que uno chico: si mientras tanto se eligió
+      // otro o se cerró Rubros, esta respuesta ya no va.
+      if (rubroRef.current !== id) return;
+      if (r.ok) setProductosPorCat(r.data);
       setMostrarBrowser(true);
-    } finally { setCatCargando(false); }
+    } finally { if (rubroRef.current === id) setCatCargando(false); }
   }
 
   // Las dos variantes de reset difieren en una sola cosa: si limpian o no los
@@ -946,10 +973,10 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
             onChange={(e) => {
               const raw = e.target.value;
               const soloDigitos = raw.replace(/\D/g, '');
-              const v = (modoCantidad || modoBascula) ? soloDigitos : raw;
+              const v = (modoCantidad || esperandoPeso) ? soloDigitos : raw;
               setCodigoEscaneo(v);
 
-              if (!modoCantidad && !modoBascula && /[a-zA-ZáéíóúÁÉÍÓÚñÑ]/.test(v) && v.length >= 2) {
+              if (!modoCantidad && !esperandoPeso && /[a-zA-ZáéíóúÁÉÍÓÚñÑ]/.test(v) && v.length >= 2) {
                 if (timeoutBusqueda.current) clearTimeout(timeoutBusqueda.current);
                 timeoutBusqueda.current = setTimeout(async () => {
                   const r = await window.api.productos.buscar(v);
@@ -971,7 +998,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                 if (e.key === 'Enter' && indiceSeleccionado >= 0) {
                   e.preventDefault();
                   const p = sugerencias[indiceSeleccionado];
-                  if (p) { agregarAlCarrito(p); }
+                  if (p) { agregarElegido(p); }
                   setCodigoEscaneo('');
                   setDropdownAbierto(false);
                   setSugerencias([]);
@@ -989,7 +1016,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
             disabled={procesando}
             autoComplete="off"
             spellCheck={false}
-            placeholder={modoCantidad ? 'Cantidad + Enter' : modoBascula ? 'Peso en gramos + Enter' : 'Escaneá o escribí para buscar'}
+            placeholder={modoCantidad ? 'Cantidad + Enter' : esperandoPeso ? 'Peso en gramos + Enter' : 'Escaneá o escribí para buscar'}
             className={`ui-campo ui-escaneo num !border-0 ${
               modoCantidad ? 'bg-ui-ales text-ui-ale' : modoBascula ? 'bg-ui-infs text-ui-inf' : ''
             }`}
@@ -1004,7 +1031,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                   className={`flex w-full items-baseline gap-3 px-2 py-[3px] text-left ${
                     i === indiceSeleccionado ? 'bg-ui-sel text-ui-inv' : 'hover:bg-ui-sels'
                   }`}
-                  onMouseDown={(e) => { e.preventDefault(); agregarAlCarrito(p); setCodigoEscaneo(''); setDropdownAbierto(false); setSugerencias([]); }}
+                  onMouseDown={(e) => { e.preventDefault(); agregarElegido(p); setCodigoEscaneo(''); setDropdownAbierto(false); setSugerencias([]); }}
                 >
                   <span className="num w-32 shrink-0 text-[11px] opacity-70">{p.codigo_barras}</span>
                   <span className="min-w-0 flex-1 truncate text-[12.5px]">{p.nombre}</span>
@@ -1052,7 +1079,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                       <button
                         key={p.codigo_barras}
                         type="button"
-                        onMouseDown={(e) => { e.preventDefault(); agregarAlCarrito(p); setCodigoEscaneo(''); }}
+                        onMouseDown={(e) => { e.preventDefault(); agregarElegido(p); setCodigoEscaneo(''); }}
                         className="!items-start !text-left"
                       >
                         <span className="line-clamp-2 w-full leading-tight">{p.nombre}</span>

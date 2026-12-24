@@ -51,7 +51,7 @@ function stubApi(productos: Producto[] = [yerba]) {
     productos: {
       obtener: (codigo: string) => ok(productos.find((p) => p.codigo_barras === codigo) ?? null),
       buscar: () => ok([]),
-      listar: () => ok(productos),
+      listarPorCategoria: (id: number) => ok(productos.filter((p) => p.id_categoria === id)),
     },
     offline: { verificarConexion: () => ok(true), guardarVenta: () => ok(true) },
     ventas: { registrar: () => ok({ id_venta: 1 }) },
@@ -222,6 +222,236 @@ describe('VentaPOS — el modo cantidad (*)', () => {
     await usuario.type(inputEscaneo(), 'abc12');
 
     await waitFor(() => expect(inputEscaneo().value).toBe('12'));
+  });
+});
+
+// ── LA BÁSCULA Y EL LECTOR ──────────────────────────────────────────────────
+//
+// Con el peso puesto la caja pedía «Escanee el producto», pero tomaba el código
+// como otro peso: lo pesado solo entraba por Rubros. Y un código leído antes de
+// pesar quedaba como un peso de millones de toneladas.
+describe('VentaPOS — la báscula', () => {
+  const queso: Producto = { ...yerba, codigo_barras: '2000001234567', nombre: 'Queso Paraguay', precio_venta: 90500 };
+  const jamon: Producto = { ...yerba, codigo_barras: '2000007654321', nombre: 'Jamón cocido', precio_venta: 97500 };
+  const agotado: Producto = { ...yerba, codigo_barras: '2000009999999', nombre: 'Mortadela', stock: 0 };
+
+  const boton = (nombre: string) => screen.getByRole('button', { name: nombre });
+
+  /** Espera a que el carrito tenga justo esos productos, con esas cantidades. */
+  const quedan = (...esperados: [Producto, string][]) => waitFor(() => {
+    const renglones = [...document.querySelectorAll('.ui-grilla tbody tr')];
+    expect(renglones.map(({ children }) => [children[1].textContent, children[4].textContent]))
+      .toEqual(esperados.map(([p, cantidad]) => [p.codigo_barras, cantidad]));
+  });
+
+  async function conBascula() {
+    const usuario = userEvent.setup();
+    montar([queso, jamon, agotado]);
+    await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+    await usuario.click(boton('Báscula'));
+    return usuario;
+  }
+
+  it('después de pesar, lo que se escanea es el producto', async () => {
+    const usuario = await conBascula();
+    await escanear(usuario, '351');
+    await escanear(usuario, queso.codigo_barras);
+    await quedan([queso, '0.351']);
+  });
+
+  it('y vuelve a pedir el peso, para el producto siguiente', async () => {
+    const usuario = await conBascula();
+    expect(inputEscaneo().placeholder).toMatch(/^Peso en gramos/);
+    await escanear(usuario, '351');
+    expect(inputEscaneo().placeholder).toMatch(/^Escaneá/);
+    await escanear(usuario, queso.codigo_barras);
+    await quedan([queso, '0.351']);
+
+    expect(inputEscaneo().placeholder).toMatch(/^Peso en gramos/);
+    await escanear(usuario, '123');
+    await escanear(usuario, jamon.codigo_barras);
+    await quedan([queso, '0.351'], [jamon, '0.123']);
+  });
+
+  it('con el peso puesto también se busca por nombre', async () => {
+    const usuario = await conBascula();
+    window.api.productos.buscar = () => ok([queso]);
+    await escanear(usuario, '351');
+    await usuario.type(inputEscaneo(), 'queso');
+    await usuario.click(await screen.findByRole('button', { name: /Queso Paraguay/ }));
+    await quedan([queso, '0.351']);
+  });
+
+  it('un código escaneado antes de pesar no se toma como peso', async () => {
+    const usuario = await conBascula();
+    await escanear(usuario, queso.codigo_barras);
+    await screen.findByText(/^Peso inválido/);
+    expect(inputEscaneo().value).toBe('');
+
+    await escanear(usuario, '351');
+    await escanear(usuario, queso.codigo_barras);
+    await quedan([queso, '0.351']);
+  });
+
+  it('tipear otro peso en lugar del producto avisa cómo corregirlo, y no abre el alta', async () => {
+    const usuario = await conBascula();
+    await escanear(usuario, '3510');
+    await escanear(usuario, '351');
+    await screen.findByText('No hay un producto con el código 351. Para corregir el peso, apague y encienda la báscula.');
+    expect(screen.queryByText('Nuevo producto')).not.toBeInTheDocument();
+    expect(screen.getByText('3.510 kg')).toBeInTheDocument();
+
+    await usuario.click(boton('Báscula ON'));
+    await usuario.click(boton('Báscula'));
+    await escanear(usuario, '351');
+    await escanear(usuario, queso.codigo_barras);
+    await quedan([queso, '0.351']);
+  });
+
+  it('un código de barras que no existe abre el alta, igual que sin báscula', async () => {
+    const usuario = await conBascula();
+    await escanear(usuario, '351');
+    await escanear(usuario, '7790009999999');
+    await screen.findByText('Nuevo producto');
+  });
+
+  it('con la báscula apagada, un número corto que no existe abre el alta', async () => {
+    const usuario = await conBascula();
+    await usuario.click(boton('Báscula ON'));
+    await escanear(usuario, '351');
+    await screen.findByText('Nuevo producto');
+  });
+
+  it('si el producto no tiene stock, el peso queda para otro', async () => {
+    const usuario = await conBascula();
+    window.api.productos.buscar = () => ok([agotado]);
+    await escanear(usuario, '351');
+    await escanear(usuario, agotado.codigo_barras);
+    await screen.findByText('Sin stock: Mortadela');
+    await usuario.type(inputEscaneo(), 'mortadela');
+    await usuario.click(await screen.findByRole('button', { name: /Mortadela/ }));
+    await escanear(usuario, queso.codigo_barras);
+    await quedan([queso, '0.351']);
+  });
+
+  describe('mientras la base contesta', () => {
+    /** La base no contesta por ese producto hasta que se la suelta. */
+    async function conBaseLenta(lento: Producto) {
+      const usuario = await conBascula();
+      const { obtener } = window.api.productos;
+      let soltar = () => {};
+      const demora = new Promise<void>((resolver) => { soltar = resolver; });
+      window.api.productos.obtener = async (codigo) => {
+        if (codigo === lento.codigo_barras) await demora;
+        return obtener(codigo);
+      };
+      return { usuario, soltar: () => act(async () => soltar()) };
+    }
+
+    it('lo que se tipea ya es el peso del siguiente', async () => {
+      const { usuario, soltar } = await conBaseLenta(queso);
+      await escanear(usuario, '351');
+      await escanear(usuario, queso.codigo_barras);
+      await escanear(usuario, '123');
+      await soltar();
+      await quedan([queso, '0.351']);
+      await escanear(usuario, jamon.codigo_barras);
+      await quedan([queso, '0.351'], [jamon, '0.123']);
+    });
+
+    it('escanear dos veces no cobra dos veces el mismo peso', async () => {
+      const { usuario, soltar } = await conBaseLenta(queso);
+      await escanear(usuario, '351');
+      await escanear(usuario, queso.codigo_barras);
+      await escanear(usuario, queso.codigo_barras);
+      await soltar();
+      await quedan([queso, '0.351']);
+    });
+
+    it('si al final no había stock, vale el último peso', async () => {
+      const { usuario, soltar } = await conBaseLenta(agotado);
+      await escanear(usuario, '351');
+      await escanear(usuario, agotado.codigo_barras);
+      await escanear(usuario, '123');
+      await soltar();
+      await screen.findByText('Sin stock: Mortadela');
+      await escanear(usuario, queso.codigo_barras);
+      await quedan([queso, '0.123']);
+    });
+
+    it('si se apaga la báscula, lo que sigue no se cobra por ese peso', async () => {
+      const { usuario, soltar } = await conBaseLenta(agotado);
+      await escanear(usuario, '351');
+      await escanear(usuario, agotado.codigo_barras);
+      await usuario.click(boton('Báscula ON'));
+      await soltar();
+      await screen.findByText('Sin stock: Mortadela');
+      await escanear(usuario, jamon.codigo_barras);
+      await quedan([jamon, '1']);
+    });
+  });
+});
+
+// Rubros pedía la lista general y filtraba acá. La API la corta en 1.000, así
+// que con más productos los últimos por orden alfabético no aparecían.
+describe('VentaPOS — Rubros', () => {
+  const fiambres: Categoria = { id_categoria: 5, nombre: 'Fiambres', color: '#888888' };
+  const lacteos: Categoria = { id_categoria: 6, nombre: 'Lácteos', color: '#888888' };
+  const salame: Producto = { ...yerba, codigo_barras: '2000001', nombre: 'Salame picado', id_categoria: 5 };
+  const leche: Producto = { ...yerba, codigo_barras: '2000002', nombre: 'Leche entera', id_categoria: 6 };
+
+  const boton = (nombre: RegExp) => screen.queryByRole('button', { name: nombre });
+
+  /** Con Rubros abierto, en los fiambres. Desde ahí, cada rubro que se elige llega recién con `llega`. */
+  async function conRubros() {
+    const pedidos: Record<number, () => void> = {};
+    let demorar = false;
+    window.api = {
+      ...stubApi(),
+      categorias: { listar: () => ok([fiambres, lacteos]) },
+      productos: {
+        listar: () => ok([]), // la lista general, cortada: lo que se busca quedó afuera
+        listarPorCategoria: async (id: number) => {
+          if (demorar) await new Promise<void>((llegar) => { pedidos[id] = llegar; });
+          return ok([salame, leche].filter((p) => p.id_categoria === id));
+        },
+      },
+    } as unknown as typeof window.api; // el stub cubre solo lo que esta pantalla usa
+    render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado pendientes={0} />);
+
+    const usuario = userEvent.setup();
+    await waitFor(() => expect(boton(/^Rubros$/)).toBeEnabled());
+    await usuario.click(boton(/^Rubros$/)!);
+    await screen.findByRole('button', { name: /^Salame picado/ });
+    demorar = true;
+    return { usuario, llega: ({ id_categoria }: Categoria) => act(async () => pedidos[id_categoria]()) };
+  }
+
+  it('muestra los productos del rubro elegido', async () => {
+    const { usuario, llega } = await conRubros();
+    await usuario.click(boton(/^Lácteos$/)!);
+    await llega(lacteos);
+    expect(boton(/^Leche entera/)).toBeInTheDocument();
+    expect(boton(/^Salame picado/)).not.toBeInTheDocument();
+  });
+
+  it('el rubro que llega tarde no pisa al que se eligió después', async () => {
+    const { usuario, llega } = await conRubros();
+    await usuario.click(boton(/^Lácteos$/)!);
+    await usuario.click(boton(/^Fiambres$/)!);
+    await llega(lacteos);
+    expect(screen.getByText('Cargando…')).toBeInTheDocument();
+    await llega(fiambres);
+    expect(boton(/^Salame picado/)).toBeInTheDocument();
+    expect(boton(/^Leche entera/)).not.toBeInTheDocument();
+  });
+
+  it('cerrarlo mientras carga no lo vuelve a abrir', async () => {
+    const { usuario, llega } = await conRubros();
+    await usuario.click(boton(/^Lácteos$/)!);
+    await usuario.click(boton(/^Cerrar rubros$/)!);
+    await llega(lacteos);
+    expect(boton(/^Rubros$/)).toBeInTheDocument();
   });
 });
 

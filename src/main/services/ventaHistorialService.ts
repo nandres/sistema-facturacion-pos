@@ -35,27 +35,30 @@ const IDS_POR_CONSULTA = 200;
 type Respuesta = { data: unknown; error: { message: string } | null };
 
 /**
- * Lee todas las filas de una consulta, de a tandas y por id creciente.
+ * Lee todas las filas de una consulta, de a tandas y por clave creciente.
  *
- * Avanza desde el último id leído y no por posición: si mientras tanto entra
+ * Avanza desde la última clave leída y no por posición: si mientras tanto entra
  * una venta, las posiciones se corren y una fila saldría repetida. Termina con
  * una tanda vacía, no con una incompleta, porque el tope de filas se configura
  * en cada proyecto y puede ser menor que el pedido.
+ *
+ * Si la clave es un texto, como el código de barras, `desde` va vacío: ''.
  */
-export async function leerTodas<F>(
+export async function leerTodas<F, C extends number | string = number>(
   que: string,
-  idDe: (fila: F) => number,
-  pedir: (despuesDe: number) => PromiseLike<Respuesta>,
+  claveDe: (fila: F) => C,
+  pedir: (despuesDe: C) => PromiseLike<Respuesta>,
+  desde: C = 0 as C,
 ): Promise<F[]> {
   const filas: F[] = [];
-  let ultimo = 0;
+  let ultima = desde;
   for (;;) {
-    const { data, error } = await pedir(ultimo);
+    const { data, error } = await pedir(ultima);
     if (error) throw new Error(`Error al leer ${que}: ${error.message}`);
     const tanda = (data ?? []) as F[];
     if (tanda.length === 0) return filas;
     for (const fila of tanda) filas.push(fila);
-    ultimo = idDe(tanda[tanda.length - 1]);
+    ultima = claveDe(tanda[tanda.length - 1]);
   }
 }
 
