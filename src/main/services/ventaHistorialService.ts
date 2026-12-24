@@ -28,7 +28,7 @@ const TABLA_VENTAS = 'ventas';
 
 // La API de Supabase entrega hasta 1.000 filas por consulta, se pida lo que se
 // pida, y no avisa que cortó.
-const FILAS_POR_CONSULTA = 1000;
+export const FILAS_POR_CONSULTA = 1000;
 // Los ids viajan en la dirección de la consulta, que tiene un largo máximo.
 const IDS_POR_CONSULTA = 200;
 
@@ -42,7 +42,7 @@ type Respuesta = { data: unknown; error: { message: string } | null };
  * una tanda vacía, no con una incompleta, porque el tope de filas se configura
  * en cada proyecto y puede ser menor que el pedido.
  */
-async function leerTodas<F>(
+export async function leerTodas<F>(
   que: string,
   idDe: (fila: F) => number,
   pedir: (despuesDe: number) => PromiseLike<Respuesta>,

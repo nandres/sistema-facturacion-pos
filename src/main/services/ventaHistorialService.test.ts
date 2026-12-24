@@ -205,6 +205,42 @@ describe('construirLibroVentas', () => {
     expect(filas).toEqual([[2, 'Yerba'], [2, 'Azúcar'], [2, 'P2'], [1, 'Yerba'], [1, 'Azúcar'], [1, 'P2']]);
   });
 
+  it('lista las anuladas, pero no las suma en ningún total', async () => {
+    cargar(3, 2);
+    Object.assign(tablas.ventas[1], { estado: 'anulada', total_pagado: 500000, monto_recibido: 600000, vuelto: 100000, tipo_pago: 'tarjeta' });
+    Object.assign(tablas.ventas[2], { monto_recibido: 12000, vuelto: 2000 });
+    const { wb, ventas } = await leerLibro();
+    expect(ventas).toBe(3);
+
+    const h1 = wb.getWorksheet('Resumen')!;
+    expect(h1.getCell('A3').value).toContain('— 2 ventas y 1 anulada');
+    expect([7, 8, 9].map((f) => [h1.getCell(f, 1).value, h1.getCell(f, 7).value])).toEqual([[3, 'activa'], [2, 'anulada'], [1, 'activa']]);
+    expect(h1.getCell(10, 1).value).toBe('TOTALES');
+    expect(['B', 'C', 'D', 'E'].map((c) => h1.getCell(`${c}10`).formula)).toEqual([
+      'COUNTIF(G7:G9,"activa")',
+      'SUMIF($G7:$G9,"activa",C7:C9)', 'SUMIF($G7:$G9,"activa",D7:D9)', 'SUMIF($G7:$G9,"activa",E7:E9)',
+    ]);
+
+    const h2 = wb.getWorksheet('Detalle')!;
+    expect(h2.getCell('A3').value).toBe('4 líneas · 8 artículos');
+    expect([7, 8, 9, 10, 11].map((f) => h2.getCell(f, 1).value)).toEqual([3, 3, 1, 1, 'TOTALES']);
+
+    const h3 = wb.getWorksheet('Resumen Financiero')!;
+    expect([4, 5, 6, 7, 8].map((f) => h3.getCell(f, 2).value)).toEqual([2, 8, 20000, 22000, 2000]);
+    expect([h3.getCell('A11').value, h3.getCell('B11').value]).toEqual(['  efectivo (2)', 20000]);
+    expect(h3.getCell('A12').value).toBeNull();
+  });
+
+  it('si todas están anuladas, las lista y los totales dan cero', async () => {
+    cargar(2, 1);
+    for (const v of tablas.ventas) v.estado = 'anulada';
+    const { wb, ventas } = await leerLibro();
+    expect(ventas).toBe(2);
+    expect(wb.getWorksheet('Resumen')!.getCell('A3').value).toContain('— 0 ventas y 2 anuladas');
+    expect(wb.getWorksheet('Detalle')).toBeUndefined();
+    expect(wb.getWorksheet('Resumen Financiero')!.getCell('B6').value).toBe(0);
+  });
+
   it('no consulta venta por venta', async () => {
     cargar(1201, 2);
     await construirLibroVentas();

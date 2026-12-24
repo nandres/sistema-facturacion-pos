@@ -90,7 +90,11 @@ export async function construirLibroVentas(
   idUsuario?: number,
 ): Promise<{ buffer: Buffer; ventas: number }> {
   const ventas = await listarTodasLasVentas(desde, hasta, idUsuario);
-  const lineasPorVenta = await listarLineasDeVentas(ventas.map((v) => v.id_venta));
+  // Las anuladas se listan en «Resumen», pero no se suman en ningún total ni van
+  // al detalle de lo vendido: igual que en el cierre de caja y en Informes.
+  const activas = ventas.filter((v) => v.estado === 'activa');
+  const anuladas = ventas.length - activas.length;
+  const lineasPorVenta = await listarLineasDeVentas(activas.map((v) => v.id_venta));
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Sistema de Facturación';
   wb.created = new Date();
@@ -109,7 +113,8 @@ export async function construirLibroVentas(
   titulo(h1.getCell('A2'));
   h1.mergeCells('A2:G2');
 
-  h1.getCell('A3').value = `Generado el ${fechaGen} — ${ventas.length} venta${ventas.length !== 1 ? 's' : ''}`;
+  h1.getCell('A3').value = `Generado el ${fechaGen} — ${activas.length} venta${activas.length !== 1 ? 's' : ''}`
+    + (anuladas > 0 ? ` y ${anuladas} anulada${anuladas !== 1 ? 's' : ''}` : '');
   subtitulo(h1.getCell('A3'));
   h1.mergeCells('A3:G3');
 
@@ -150,9 +155,11 @@ export async function construirLibroVentas(
     const hasta1 = FILA_ENC1 + ventas.length;
 
     h1.getCell(fTot, 1).value = 'TOTALES';
-    h1.getCell(fTot, 2).value = { formula: `COUNTA(B${desde1}:B${hasta1})` };
+    h1.getCell(fTot, 2).value = { formula: `COUNTIF(G${desde1}:G${hasta1},"activa")` };
     for (const col of ['C', 'D', 'E']) {
-      h1.getCell(`${col}${fTot}`).value = { formula: `SUM(${col}${desde1}:${col}${hasta1})` };
+      h1.getCell(`${col}${fTot}`).value = {
+        formula: `SUMIF($G${desde1}:$G${hasta1},"activa",${col}${desde1}:${col}${hasta1})`,
+      };
     }
     for (let c = 1; c <= 7; c++) {
       const celda = h1.getCell(fTot, c);
@@ -173,7 +180,7 @@ export async function construirLibroVentas(
   /* ── Hoja 2 — Detalle de productos ────────────────────────────────────── */
   const filasDet: (string | number)[][] = [];
   let totalItems = 0;
-  for (const v of ventas) {
+  for (const v of activas) {
     const fecha = new Date(v.fecha_hora).toLocaleString('es-PY');
     for (const l of lineasPorVenta.get(v.id_venta) ?? []) {
       filasDet.push([v.id_venta, fecha, l.codigo_barras, l.nombre, l.cantidad, l.precio_unitario, l.cantidad * l.precio_unitario]);
@@ -242,12 +249,12 @@ export async function construirLibroVentas(
   titulo(h3.getCell('A1'));
   h3.mergeCells('A1:B1');
 
-  const totalGs = ventas.reduce((s, v) => s + v.total_pagado, 0);
-  const totalRecibido = ventas.reduce((s, v) => s + v.monto_recibido, 0);
-  const totalVuelto = ventas.reduce((s, v) => s + v.vuelto, 0);
+  const totalGs = activas.reduce((s, v) => s + v.total_pagado, 0);
+  const totalRecibido = activas.reduce((s, v) => s + v.monto_recibido, 0);
+  const totalVuelto = activas.reduce((s, v) => s + v.vuelto, 0);
 
   const porTipo: Record<string, { cant: number; monto: number }> = {};
-  for (const v of ventas) {
+  for (const v of activas) {
     const t = v.tipo_pago || 'sin-especificar';
     if (!porTipo[t]) porTipo[t] = { cant: 0, monto: 0 };
     porTipo[t].cant++;
@@ -280,7 +287,7 @@ export async function construirLibroVentas(
   encabezado(h3.getCell(f, 2), C.verde);
   f++;
 
-  metrica('Cantidad de Ventas', ventas.length, false);
+  metrica('Cantidad de Ventas', activas.length, false);
   metrica('Total Artículos Vendidos', totalItems, false);
   metrica('Total Facturado', totalGs);
   metrica('Total Recibido', totalRecibido);
@@ -305,6 +312,6 @@ export async function construirLibroVentas(
   pie(h3.getCell(f, 2));
 
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
-  log.info(`[exportacion] libro de ventas armado: ${ventas.length} ventas, ${filasDet.length} líneas`);
+  log.info(`[exportacion] libro de ventas armado: ${ventas.length} ventas (${anuladas} anuladas), ${filasDet.length} líneas`);
   return { buffer, ventas: ventas.length };
 }
