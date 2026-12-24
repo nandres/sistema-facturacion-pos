@@ -1,5 +1,5 @@
 import { obtenerClienteSupabase } from './baseService';
-import { getProductoCache } from './offlineService';
+import { conRespaldo, getProductoCache, getProductosDeCategoriaCache } from './offlineService';
 import { FILAS_POR_CONSULTA, leerTodas } from './ventaHistorialService';
 import type {
   Producto,
@@ -87,18 +87,25 @@ export async function listarProductos(termino?: string): Promise<Producto[]> {
   return (data ?? []) as Producto[];
 }
 
-/** Los productos activos de un rubro. Todos: `listarProductos` corta en 1.000. */
+/**
+ * Los productos activos de un rubro. Todos: `listarProductos` corta en 1.000.
+ * Sin conexión, los del catálogo guardado.
+ */
 export async function listarProductosPorCategoria(idCategoria: number): Promise<Producto[]> {
-  const supabase = obtenerClienteSupabase();
-  const productos = await leerTodas<Producto, string>('los productos del rubro', (p) => p.codigo_barras, (despuesDe) =>
-    supabase
-      .from(TABLA)
-      .select('*')
-      .eq('activo', true)
-      .eq('id_categoria', idCategoria)
-      .gt('codigo_barras', despuesDe)
-      .order('codigo_barras', { ascending: true })
-      .limit(FILAS_POR_CONSULTA), '');
+  const productos = await conRespaldo(async (corte) => {
+    const supabase = obtenerClienteSupabase();
+    return leerTodas<Producto, string>('los productos del rubro', (p) => p.codigo_barras, (despuesDe) =>
+      supabase
+        .from(TABLA)
+        .select('*')
+        .eq('activo', true)
+        .eq('id_categoria', idCategoria)
+        .gt('codigo_barras', despuesDe)
+        .order('codigo_barras', { ascending: true })
+        .limit(FILAS_POR_CONSULTA)
+        .retry(false)
+        .abortSignal(corte), '');
+  }, () => getProductosDeCategoriaCache(idCategoria));
   return productos.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 }
 

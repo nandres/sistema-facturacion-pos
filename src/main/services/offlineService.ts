@@ -2,7 +2,7 @@ import Store from 'electron-store';
 import { obtenerClienteSupabase } from './supabaseClient';
 import { obtenerConexion } from './configService';
 import { FILAS_POR_CONSULTA, leerTodas } from './ventaHistorialService';
-import type { Producto } from '../../shared/types/productos';
+import type { Categoria, Producto } from '../../shared/types/productos';
 import type { VentaInput, VentaConLineas, VentaPendiente, VentaFallida } from '../../shared/types/ventas';
 
 // Los dos tipos viven en shared porque el renderer también los consume: la
@@ -12,6 +12,7 @@ export type { VentaPendiente, VentaFallida };
 
 interface CacheData {
   productos: Producto[];
+  categorias: Categoria[];
   ultimaActualizacion: string | null;
   ventasPendientes: VentaPendiente[];
   /**
@@ -27,6 +28,7 @@ const store = new Store<CacheData>({
   name: 'offline-cache',
   defaults: {
     productos: [],
+    categorias: [],
     ultimaActualizacion: null,
     ventasPendientes: [],
     ventasFallidas: [],
@@ -34,6 +36,7 @@ const store = new Store<CacheData>({
 });
 
 const TIMEOUT_CONEXION = 5000;
+const TIMEOUT_SIN_CONEXION = 1000;
 const MAX_INTENTOS = 5;
 
 // Cada cuanto se refresca el catalogo local. El cache es el respaldo para
@@ -41,13 +44,40 @@ const MAX_INTENTOS = 5;
 // precios y stock del dia que se instalo el sistema.
 const TTL_CACHE_MS = 10 * 60 * 1000;
 
+// Lo que dio la última revisión. La app hace una cada 30 segundos.
+let hayConexion = true;
+
+export async function verificarConexion(): Promise<boolean> {
+  hayConexion = await contestaLaBase();
+  return hayConexion;
+}
+
+/**
+ * Lee de la base y, si no contesta, usa lo guardado. Si no hay nada guardado,
+ * el error sale igual: «no se pudo leer» no es lo mismo que «no hay».
+ *
+ * `leer` tiene que respetar el corte: con la red en pie pero sin internet, una
+ * consulta puede no contestar nunca. Si ya se sabía que no hay conexión, llega
+ * antes.
+ */
+export async function conRespaldo<T>(leer: (corte: AbortSignal) => Promise<T>, guardado: () => T | null): Promise<T> {
+  try {
+    return await leer(AbortSignal.timeout(hayConexion ? TIMEOUT_CONEXION : TIMEOUT_SIN_CONEXION));
+  } catch (err) {
+    const copia = guardado();
+    if (copia === null) throw err;
+    console.warn('[offlineService.conRespaldo] sin base, respondo con lo guardado', err);
+    return copia;
+  }
+}
+
 // La direccion sale de donde la saca `supabaseClient`: la conexion guardada en
 // esta instalacion. Leerla del entorno solo andaba en desarrollo --el instalador
 // no lleva `.env` desde la 1.1.0-- y en una caja real contestaba siempre que no.
 //
 // Va adentro del `try` porque leer la configuracion toca el disco. Si lanzara,
 // `VentaPOS` no encolaria la venta: solo encola ante un `false`.
-export async function verificarConexion(): Promise<boolean> {
+async function contestaLaBase(): Promise<boolean> {
   try {
     const { url } = obtenerConexion();
     if (!url) return false;
@@ -98,6 +128,26 @@ export async function cacheProductos(force = false): Promise<void> {
 
 export function getProductoCache(codigoBarras: string): Producto | null {
   return store.get('productos').find((p) => p.codigo_barras === codigoBarras) ?? null;
+}
+
+/** Los de un rubro, o `null` si todavía no se guardó ningún catálogo. */
+export function getProductosDeCategoriaCache(idCategoria: number): Producto[] | null {
+  const productos = store.get('productos');
+  return productos.length > 0 ? productos.filter((p) => p.id_categoria === idCategoria) : null;
+}
+
+/** Es una copia para después: si no se puede escribir, se trabaja igual. */
+export function guardarCategoriasCache(categorias: Categoria[]): void {
+  try {
+    store.set('categorias', categorias);
+  } catch (err) {
+    console.error('[offlineService.guardarCategoriasCache]', err);
+  }
+}
+
+export function getCategoriasCache(): Categoria[] | null {
+  const categorias = store.get('categorias');
+  return categorias.length > 0 ? categorias : null;
 }
 
 // Busqueda dentro del cache local. Es el respaldo cuando no hay conexion; la

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 
 // ── POR QUÉ ESTA PRUEBA EXISTE ─────────────────────────────────────────────
 //
@@ -10,19 +10,27 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 //  * el catálogo guardado se quedaba en 1.000: sin conexión, los demás no
 //    existían para la caja.
 //
+// Y sin conexión, «Rubros» no usaba ese catálogo: dejaba a la vista los
+// productos del rubro anterior, y al volver a entrar a la caja no abría.
+//
 // La base de mentira de abajo corta en `TOPE_API` filas, que es lo que lo causaba.
 
 type Fila = Record<string, unknown>;
 
 let TOPE_API = 1000;
 let productos: Fila[] = [];
+let rubros: Fila[] = [];
 let consultas = 0;
 let fallarEnConsulta = 0;
+/** Sin internet, o falla enseguida, o hay red y no contesta nadie. */
+let conexion: 'bien' | 'cortada' | 'colgada' = 'bien';
 
-/** Lo que usan estos servicios de PostgREST, sobre la tabla de productos. Sin `order`, vienen en cualquier orden. */
-function consultar() {
-  let filas = [...productos].reverse();
+/** Lo que usan estos servicios de PostgREST. Sin `order`, las filas vienen en cualquier orden. */
+function consultar(tabla: string) {
+  let filas = [...(tabla === 'categorias' ? rubros : productos)].reverse();
   let limite = Infinity;
+  let insiste = true;
+  let corte: AbortSignal | undefined;
   const filtrar = (ok: (f: Fila) => boolean) => { filas = filas.filter(ok); return q; };
   const q = {
     select: () => q,
@@ -33,10 +41,18 @@ function consultar() {
       return q;
     },
     limit: (n: number) => { limite = n; return q; },
+    retry: (si: boolean) => { insiste = si; return q; },
+    abortSignal: (señal: AbortSignal) => { corte = señal; return q; },
     then: (bien: (r: unknown) => unknown, mal?: (e: unknown) => unknown) => {
       consultas += 1;
-      const r = consultas === fallarEnConsulta
-        ? { data: null, error: { message: 'se cortó la conexión' } }
+      const falla = { data: null, error: { message: 'se cortó la conexión' } };
+      if (conexion === 'colgada') {
+        return new Promise((cortar) => corte?.addEventListener('abort', () => cortar(falla))).then(bien, mal);
+      }
+      // La librería repite sola las lecturas que fallan: tres veces más, en siete segundos.
+      if (conexion === 'cortada' && insiste) consultas += 3;
+      const r = conexion === 'cortada' || consultas === fallarEnConsulta
+        ? falla
         : { data: filas.slice(0, Math.min(limite, TOPE_API)), error: null };
       return Promise.resolve(r).then(bien, mal);
     },
@@ -45,8 +61,10 @@ function consultar() {
 }
 
 const guardado: Record<string, unknown> = {};
+let discoLleno = false;
 
 vi.mock('electron', () => ({ safeStorage: {} }));
+vi.mock('./configService', () => ({ obtenerConexion: () => ({ url: 'https://base.de.prueba' }) }));
 vi.mock('./supabaseClient', () => ({ obtenerClienteSupabase: () => ({ from: consultar }) }));
 vi.mock('electron-store', () => ({
   default: class StoreFalso {
@@ -54,12 +72,20 @@ vi.mock('electron-store', () => ({
       Object.assign(guardado, { ...opciones.defaults, ...guardado });
     }
     get(clave: string): unknown { return guardado[clave]; }
-    set(clave: string, valor: unknown): void { guardado[clave] = valor; }
+    set(clave: string, valor: unknown): void {
+      if (discoLleno) throw new Error('ENOSPC: no space left on device');
+      guardado[clave] = valor;
+    }
   },
 }));
+vi.stubGlobal('fetch', () => (conexion === 'bien'
+  ? Promise.resolve({ status: 401 })
+  : Promise.reject(new TypeError('fetch failed'))));
+afterAll(() => { vi.unstubAllGlobals(); });
 
-const { cacheProductos, getProductoCache, buscarProductosCache } = await import('./offlineService');
+const { cacheProductos, getProductoCache, buscarProductosCache, verificarConexion } = await import('./offlineService');
 const { listarProductosPorCategoria } = await import('./productoService');
+const { listarCategorias } = await import('./categoriaService');
 
 const FIAMBRES = 5;
 const LACTEOS = 6;
@@ -75,14 +101,20 @@ function cargar(cuantos: number, id_categoria = FIAMBRES) {
   }
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   TOPE_API = 1000;
   productos = [];
+  rubros = [];
   consultas = 0;
   fallarEnConsulta = 0;
+  conexion = 'bien';
+  discoLleno = false;
   guardado.productos = [];
+  guardado.categorias = [];
   guardado.ultimaActualizacion = null;
   vi.restoreAllMocks();
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  await verificarConexion();
 });
 
 describe('el catálogo para vender sin conexión', () => {
@@ -142,5 +174,93 @@ describe('los productos de un rubro', () => {
     cargar(1500);
     fallarEnConsulta = 2;
     await expect(listarProductosPorCategoria(FIAMBRES)).rejects.toThrow('se cortó la conexión');
+  });
+});
+
+describe('«Rubros» sin conexión', () => {
+  const lacteos = { id_categoria: LACTEOS, nombre: 'Lácteos', color: '#888888' };
+  const fiambres = { id_categoria: FIAMBRES, nombre: 'Fiambres', color: '#888888' };
+
+  it('muestra los productos del catálogo guardado: todos, y en el mismo orden', async () => {
+    cargar(1300, LACTEOS);
+    cargar(1200, FIAMBRES);
+    await cacheProductos(true);
+    const conBase = await listarProductosPorCategoria(LACTEOS);
+
+    conexion = 'cortada';
+    expect(await listarProductosPorCategoria(LACTEOS)).toEqual(conBase);
+  });
+
+  it('si se corta a la mitad también, y no la parte que llegó a leer', async () => {
+    cargar(1500);
+    await cacheProductos(true);
+    fallarEnConsulta = consultas + 2;
+    expect(await listarProductosPorCategoria(FIAMBRES)).toHaveLength(1500);
+  });
+
+  it('muestra los rubros de la última vez', async () => {
+    rubros = [lacteos, fiambres];
+    expect(await listarCategorias()).toEqual([fiambres, lacteos]);
+
+    conexion = 'cortada';
+    expect(await listarCategorias()).toEqual([fiambres, lacteos]);
+  });
+
+  it('no insiste: cada intento hace esperar al cajero', async () => {
+    rubros = [fiambres];
+    cargar(30);
+    await listarCategorias();
+    await cacheProductos(true);
+
+    conexion = 'cortada';
+    consultas = 0;
+    await listarCategorias();
+    await listarProductosPorCategoria(FIAMBRES);
+    expect(consultas).toBe(2);
+  });
+
+  it('si hay red y nadie contesta, no se queda esperando', async () => {
+    rubros = [fiambres];
+    cargar(30);
+    await listarCategorias();
+    await cacheProductos(true);
+
+    conexion = 'colgada';
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const corte = new AbortController();
+      setTimeout(() => corte.abort(), 0);
+      return corte.signal;
+    });
+    expect(await listarCategorias()).toEqual([fiambres]);
+    expect(await listarProductosPorCategoria(FIAMBRES)).toHaveLength(30);
+  });
+
+  it('si la caja ya sabía que no hay conexión, espera menos', async () => {
+    const limite = vi.spyOn(AbortSignal, 'timeout');
+    await listarProductosPorCategoria(FIAMBRES);
+
+    conexion = 'cortada';
+    await verificarConexion();
+    // Pregunta igual: puede haber vuelto desde la última revisión.
+    conexion = 'bien';
+    cargar(30);
+    expect(await listarProductosPorCategoria(FIAMBRES)).toHaveLength(30);
+
+    const [[conectada], [cortada]] = limite.mock.calls;
+    expect(cortada).toBeLessThan(conectada);
+  });
+
+  it('sin nada guardado falla, en vez de decir que no hay', async () => {
+    conexion = 'cortada';
+    await verificarConexion();
+    await expect(listarCategorias()).rejects.toThrow('se cortó la conexión');
+    await expect(listarProductosPorCategoria(FIAMBRES)).rejects.toThrow('se cortó la conexión');
+  });
+
+  it('que no se puedan guardar los rubros no impide verlos', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    rubros = [fiambres];
+    discoLleno = true;
+    expect(await listarCategorias()).toEqual([fiambres]);
   });
 });
