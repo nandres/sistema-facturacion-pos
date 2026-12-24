@@ -2,6 +2,7 @@ import { useEffect, useState, type JSX } from 'react';
 import type { Arqueo, MovimientoCaja, ResumenTurno } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Caja, Campo, Etiqueta, Fila, Modal, Pestanas, TituloModulo, Vacio } from '../ui';
+import { useUnaALaVez } from '../hooks/useUnaALaVez';
 import ArqueoCaja, { HistorialArqueos } from './ArqueoCaja';
 
 type Pestana = 'turno' | 'cierre' | 'historial';
@@ -26,6 +27,7 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
   const [modal, setModal] = useState<'abrir' | 'entrada' | 'retirada' | null>(null);
   const [montoInput, setMontoInput] = useState('');
   const [conceptoInput, setConceptoInput] = useState('');
+  const { enCurso, unaALaVez } = useUnaALaVez();
 
   async function cargarEstado() {
     setCargando(true);
@@ -88,11 +90,11 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
     : modal === 'entrada' ? 'Entrada de efectivo'
       : 'Retiro de efectivo';
 
-  const confirmarModal = () => {
-    if (modal === 'abrir') abrirCaja();
-    else if (modal === 'entrada') registrarMov('entrada');
-    else if (modal === 'retirada') registrarMov('retirada');
-  };
+  const confirmarModal = () => unaALaVez(async () => {
+    if (modal === 'abrir') await abrirCaja();
+    else if (modal === 'entrada') await registrarMov('entrada');
+    else if (modal === 'retirada') await registrarMov('retirada');
+  });
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
@@ -227,7 +229,7 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
           pie={
             <>
               <button type="button" onClick={() => setModal(null)} className="ui-boton">Cancelar</button>
-              <button type="button" onClick={confirmarModal} className="ui-boton pri">Confirmar</button>
+              <button type="button" onClick={confirmarModal} disabled={enCurso} className="ui-boton pri">Confirmar</button>
             </>
           }
         >

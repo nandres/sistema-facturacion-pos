@@ -310,6 +310,17 @@ export interface Envase {
 
 export type DatosProducto = import('./productos').Producto;
 
+/**
+ * Un cobro que se mandó y del que todavía no se sabe si entró.
+ *
+ * `contenido` es lo que se mandó a cobrar: si el carrito cambió desde entonces,
+ * es otra venta y la referencia ya no sirve.
+ */
+export interface IntentoDeCobro {
+  contenido: string;
+  referencia: string;
+}
+
 export interface CarritoGuardado {
   carrito: Array<{
     codigo_barras: string;
@@ -322,6 +333,8 @@ export interface CarritoGuardado {
   montoRecibido: number;
   pagos: PagoInput[];
   timestamp: number;
+  /** Falta en las copias que dejó la 1.1.0. */
+  intento?: IntentoDeCobro | null;
 }
 
 export interface Proveedor {

@@ -172,7 +172,9 @@ export default function ProductEditorModal({ onCerrar, codigoInicial }: Props): 
           nombre: nombre.trim(),
           precio_venta: precioVenta,
           precio_costo: precioCosto,
-          stock,
+          // Solo si lo corrigieron. El de la ventana es el de cuando se buscó el
+          // producto: mandarlo devolvía al stock lo vendido mientras tanto.
+          ...(stock !== seleccionado.stock && { stock }),
           iva,
           id_categoria: idCategoria,
         });

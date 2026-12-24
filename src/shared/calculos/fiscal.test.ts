@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  precioCobrado,
   montoLinea,
   calcularTotal,
   calcularDescuentoTotal,
@@ -32,6 +33,21 @@ describe('montoLinea', () => {
 
   it('descuenta el envase por cada unidad', () => {
     expect(montoLinea({ ...gaseosa(true), cantidad: 4 })).toBe(38000);
+  });
+});
+
+// La base suma cantidad por precio de cada línea y rechaza la venta si no da el
+// total. Con el precio de góndola no daba nunca que hubiera un envase devuelto.
+describe('precioCobrado', () => {
+  it('descuenta el envase solo si el cliente lo trajo', () => {
+    expect(precioCobrado(gaseosa(true))).toBe(9500);
+    expect(precioCobrado(gaseosa(false))).toBe(12500);
+    expect(precioCobrado({ precio_unitario: 5000, cantidad: 3, iva: 10 })).toBe(5000);
+  });
+
+  it('las líneas a ese precio suman exactamente el total', () => {
+    const carrito = [{ ...gaseosa(true), cantidad: 4 }, gaseosa(false), { precio_unitario: 5000, cantidad: 3, iva: 5 }];
+    expect(carrito.reduce((s, l) => s + l.cantidad * precioCobrado(l), 0)).toBe(calcularTotal(carrito));
   });
 });
 
