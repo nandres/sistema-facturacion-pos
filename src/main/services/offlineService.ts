@@ -44,8 +44,20 @@ const MAX_INTENTOS = 5;
 // precios y stock del dia que se instalo el sistema.
 const TTL_CACHE_MS = 10 * 60 * 1000;
 
-// Lo que dio la última revisión. La app hace una cada 30 segundos.
+// Lo último que se supo: por la revisión que la app hace cada 30 segundos, o
+// porque una consulta se quedó sin respuesta.
 let hayConexion = true;
+
+// Las consultas que están esperando respuesta.
+const esperando = new Set<AbortController>();
+
+// Si a una se le pasó el tiempo, a las que salieron después tampoco les van a
+// contestar. Se cortan juntas: así lo escaneado entra en el orden en que se
+// escaneó.
+function nadieContesta(): void {
+  hayConexion = false;
+  esperando.forEach((corte) => corte.abort());
+}
 
 export async function verificarConexion(): Promise<boolean> {
   hayConexion = await contestaLaBase();
@@ -56,18 +68,28 @@ export async function verificarConexion(): Promise<boolean> {
  * Lee de la base y, si no contesta, usa lo guardado. Si no hay nada guardado,
  * el error sale igual: «no se pudo leer» no es lo mismo que «no hay».
  *
- * `leer` tiene que respetar el corte: con la red en pie pero sin internet, una
- * consulta puede no contestar nunca. Si ya se sabía que no hay conexión, llega
- * antes.
+ * Tiene un límite: con la red en pie pero sin internet, una consulta puede no
+ * contestar nunca. Si ya se sabía que no hay conexión, es más corto. `leer`
+ * recibe el corte para soltar la consulta, pero no se depende de eso: con la
+ * sesión vencida, la librería la renueva antes de consultar y ahí no lo mira.
  */
 export async function conRespaldo<T>(leer: (corte: AbortSignal) => Promise<T>, guardado: () => T | null): Promise<T> {
+  const corte = new AbortController();
+  const vencimiento = new Promise<never>((_listo, fallar) => {
+    corte.signal.addEventListener('abort', () => fallar(new Error('La base de datos no contesta.')));
+  });
+  const reloj = setTimeout(nadieContesta, hayConexion ? TIMEOUT_CONEXION : TIMEOUT_SIN_CONEXION);
+  esperando.add(corte);
   try {
-    return await leer(AbortSignal.timeout(hayConexion ? TIMEOUT_CONEXION : TIMEOUT_SIN_CONEXION));
+    return await Promise.race([leer(corte.signal), vencimiento]);
   } catch (err) {
     const copia = guardado();
     if (copia === null) throw err;
     console.warn('[offlineService.conRespaldo] sin base, respondo con lo guardado', err);
     return copia;
+  } finally {
+    clearTimeout(reloj);
+    esperando.delete(corte);
   }
 }
 

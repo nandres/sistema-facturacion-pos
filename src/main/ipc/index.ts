@@ -1,13 +1,13 @@
 import { ipcMain, dialog, BrowserWindow } from 'electron';
 import { writeFile } from 'node:fs/promises';
-import { obtenerProducto, buscarProductos, actualizarCodigoBarras, listarProductos, listarProductosPorCategoria, actualizarProducto, crearProducto, eliminarProducto, type CrearProductoInput } from '../services/productoService';
+import { obtenerProducto, releerProducto, buscarProductos, actualizarCodigoBarras, listarProductos, listarProductosPorCategoria, actualizarProducto, crearProducto, eliminarProducto, type CrearProductoInput } from '../services/productoService';
 import { registrarVenta, type VentaInput } from '../services/ventaService';
 import { imprimirTicket, imprimirNotaCredito, imprimirTicketZ, generarCodigoEAN13, imprimirEtiquetaCodigo, testImpresora } from '../services/ticketeraService';
 import { listarVentas, obtenerDetalleVenta, anularVenta, totalVendidoHoy } from '../services/ventaHistorialService';
 import { abrirCaja, cerrarCaja, obtenerArqueoAbierto, obtenerResumenTurno, listarArqueos } from '../services/arqueoCajaService';
 import { autenticar, cerrarSesionUsuario } from '../services/usuarioService';
 import { obtenerStockCritico } from '../services/stockService';
-import { verificarConexion, guardarVentaOffline, getVentasPendientes, getVentasFallidas, olvidarVentaFallida, sincronizarVentasPendientes, guardarCarritoUI, recuperarCarritoUI, buscarProductosCache, cacheProductos } from '../services/offlineService';
+import { verificarConexion, guardarVentaOffline, getVentasPendientes, getVentasFallidas, olvidarVentaFallida, sincronizarVentasPendientes, guardarCarritoUI, recuperarCarritoUI, cacheProductos } from '../services/offlineService';
 import { registrarVenta as registrarVentaCore } from '../services/ventaService';
 import { registrarMovimiento, listarMovimientos } from '../services/cajaMovimientoService';
 import { listarCuentas, crearCuenta, actualizarEstadoCuenta } from '../services/cuentaService';
@@ -52,18 +52,12 @@ export function registrarHandlersIPC(): void {
     return producto;
   });
 
+  registrar(CANALES.productosReleer, async (codigoBarras: string) => {
+    return releerProducto(codigoBarras);
+  });
+
   registrar(CANALES.productosBuscar, async (query: string) => {
-    try {
-      // Contra la base, no contra el cache: el cajero puede agregar la linea
-      // desde este desplegable, asi que el precio y el stock tienen que ser
-      // los de ahora. El cache queda como respaldo si la base no responde.
-      return await buscarProductos(query);
-    } catch (err) {
-      log.warn('[ipc.productos.buscar] sin base, respondo desde el cache local', err);
-      // Si el cache tambien falla, la excepcion sube al envoltorio, que la
-      // loguea con el mismo tag y la aplana igual que antes.
-      return buscarProductosCache(query);
-    }
+    return buscarProductos(query);
   });
 
   registrar(CANALES.ventasRegistrar, async (input: VentaInput) => {

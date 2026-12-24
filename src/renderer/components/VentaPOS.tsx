@@ -526,6 +526,9 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   // Relee de la base los productos del carrito y corrige precio y stock si
   // cambiaron desde que se agrego la linea. Devuelve los nombres que cambiaron.
   //
+  // Con `releer` y no con `obtener`, que sin conexion contesta con el catalogo
+  // guardado: ese precio puede ser mas viejo que el de la linea.
+  //
   // Falla abierto a proposito: si la base no contesta dentro del timeout, la
   // venta sigue con los precios que el cajero tiene a la vista. Cobrar nunca
   // se bloquea por un problema de red.
@@ -536,7 +539,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     const consulta = Promise.all(
       lineas.map(async (l) => {
         try {
-          const r = await window.api.productos.obtener(l.codigo_barras);
+          const r = await window.api.productos.releer(l.codigo_barras);
           return r.ok && r.data ? r.data : null;
         } catch {
           return null;
@@ -983,7 +986,9 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                 if (timeoutBusqueda.current) clearTimeout(timeoutBusqueda.current);
                 timeoutBusqueda.current = setTimeout(async () => {
                   const r = await window.api.productos.buscar(v);
-                  if (r.ok) {
+                  // Las respuestas pueden llegar tarde y en otro orden. Si el
+                  // campo ya dice otra cosa, esta no va.
+                  if (r.ok && inputEscaneoRef.current?.value === v) {
                     setSugerencias(r.data);
                     setDropdownAbierto(r.data.length > 0);
                     setIndiceSeleccionado(-1);

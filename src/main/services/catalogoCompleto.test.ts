@@ -11,7 +11,9 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 //    existían para la caja.
 //
 // Y sin conexión, «Rubros» no usaba ese catálogo: dejaba a la vista los
-// productos del rubro anterior, y al volver a entrar a la caja no abría.
+// productos del rubro anterior, y al volver a entrar a la caja no abría. El
+// lector y la búsqueda por nombre sí lo usaban, pero después de insistir siete
+// segundos con cada producto; y si la red no contestaba, nunca.
 //
 // La base de mentira de abajo corta en `TOPE_API` filas, que es lo que lo causaba.
 
@@ -22,13 +24,17 @@ let productos: Fila[] = [];
 let rubros: Fila[] = [];
 let consultas = 0;
 let fallarEnConsulta = 0;
-/** Sin internet, o falla enseguida, o hay red y no contesta nadie. */
-let conexion: 'bien' | 'cortada' | 'colgada' = 'bien';
+/**
+ * Sin internet, o falla enseguida, o hay red y no contesta nadie. Con la sesión
+ * vencida, la librería intenta renovarla antes de consultar, y no mira el corte.
+ */
+let conexion: 'bien' | 'cortada' | 'colgada' | 'sesión vencida' = 'bien';
 
 /** Lo que usan estos servicios de PostgREST. Sin `order`, las filas vienen en cualquier orden. */
 function consultar(tabla: string) {
   let filas = [...(tabla === 'categorias' ? rubros : productos)].reverse();
   let limite = Infinity;
+  let unaSola = false;
   let insiste = true;
   let corte: AbortSignal | undefined;
   const filtrar = (ok: (f: Fila) => boolean) => { filas = filas.filter(ok); return q; };
@@ -36,16 +42,22 @@ function consultar(tabla: string) {
     select: () => q,
     eq: (c: string, v: unknown) => filtrar((f) => f[c] === v),
     gt: (c: string, v: string) => filtrar((f) => String(f[c]) > v),
+    or: (condicion: string) => {
+      const buscado = condicion.split('%')[1].toLowerCase();
+      return filtrar((f) => `${f.nombre} ${f.codigo_barras}`.toLowerCase().includes(buscado));
+    },
     order: (c: string) => {
       filas = [...filas].sort((a, b) => (String(a[c]) < String(b[c]) ? -1 : 1));
       return q;
     },
     limit: (n: number) => { limite = n; return q; },
+    maybeSingle: () => { unaSola = true; return q; },
     retry: (si: boolean) => { insiste = si; return q; },
     abortSignal: (señal: AbortSignal) => { corte = señal; return q; },
     then: (bien: (r: unknown) => unknown, mal?: (e: unknown) => unknown) => {
       consultas += 1;
       const falla = { data: null, error: { message: 'se cortó la conexión' } };
+      if (conexion === 'sesión vencida') return new Promise(() => undefined).then(bien, mal);
       if (conexion === 'colgada') {
         return new Promise((cortar) => corte?.addEventListener('abort', () => cortar(falla))).then(bien, mal);
       }
@@ -53,7 +65,7 @@ function consultar(tabla: string) {
       if (conexion === 'cortada' && insiste) consultas += 3;
       const r = conexion === 'cortada' || consultas === fallarEnConsulta
         ? falla
-        : { data: filas.slice(0, Math.min(limite, TOPE_API)), error: null };
+        : { data: unaSola ? filas[0] ?? null : filas.slice(0, Math.min(limite, TOPE_API)), error: null };
       return Promise.resolve(r).then(bien, mal);
     },
   };
@@ -84,7 +96,7 @@ vi.stubGlobal('fetch', () => (conexion === 'bien'
 afterAll(() => { vi.unstubAllGlobals(); });
 
 const { cacheProductos, getProductoCache, buscarProductosCache, verificarConexion } = await import('./offlineService');
-const { listarProductosPorCategoria } = await import('./productoService');
+const { listarProductosPorCategoria, obtenerProducto, releerProducto, buscarProductos } = await import('./productoService');
 const { listarCategorias } = await import('./categoriaService');
 
 const FIAMBRES = 5;
@@ -99,6 +111,16 @@ function cargar(cuantos: number, id_categoria = FIAMBRES) {
       codigo_barras: codigo(desde + i), nombre: `Producto ${String(90000 - i)}`, id_categoria, activo: true,
     });
   }
+}
+
+/** Lo que contesta `leer` al cabo de esos segundos. Si sigue esperando, falla. */
+async function enMenosDe<T>(segundos: number, leer: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  const lectura = leer();
+  lectura.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(segundos * 1000);
+  vi.useRealTimers();
+  return Promise.race([lectura, Promise.reject(new Error(`a los ${segundos} s seguía esperando`))]);
 }
 
 beforeEach(async () => {
@@ -177,6 +199,57 @@ describe('los productos de un rubro', () => {
   });
 });
 
+describe('escanear y buscar por nombre sin conexión', () => {
+  beforeEach(async () => {
+    cargar(30);
+    await cacheProductos(true);
+    consultas = 0;
+  });
+
+  it('usan el catálogo guardado, sin insistir', async () => {
+    conexion = 'cortada';
+    expect(await obtenerProducto(codigo(7))).toMatchObject({ nombre: 'Producto 89993' });
+    expect(await buscarProductos(' 89993 ')).toMatchObject([{ codigo_barras: codigo(7) }]);
+    expect(consultas).toBe(2);
+  });
+
+  it.each([
+    ['hay red y nadie contesta', 'colgada'],
+    ['hay que renovar la sesión', 'sesión vencida'],
+  ] as const)('si %s, esperan cinco segundos la primera vez y uno las siguientes', async (_caso, como) => {
+    conexion = como;
+    expect(await enMenosDe(5, () => obtenerProducto(codigo(7)))).toMatchObject({ nombre: 'Producto 89993' });
+    expect(await enMenosDe(1, () => obtenerProducto(codigo(8)))).toMatchObject({ nombre: 'Producto 89992' });
+    expect(await enMenosDe(1, () => buscarProductos('89993'))).toMatchObject([{ codigo_barras: codigo(7) }]);
+  });
+
+  // El que se escaneó antes espera cinco segundos y el de después, uno: si no se
+  // cortaran juntos, lo pasaría.
+  it('si la red se cuelga en medio de una venta, entran en el orden en que se escanearon', async () => {
+    conexion = 'colgada';
+    const entraron: string[] = [];
+    const escanear = (i: number) => obtenerProducto(codigo(i)).then(() => entraron.push(codigo(i)));
+    await enMenosDe(9, () => Promise.all([0, 2, 4, 6, 8].map((segundo, i) => new Promise((listo) => {
+      setTimeout(() => listo(escanear(i)), segundo * 1000 - 10);
+    }))));
+    expect(entraron).toEqual([0, 1, 2, 3, 4].map(codigo));
+  });
+
+  // Decir que no existe abriría el alta de un producto que ya está cargado.
+  it('un código que no está guardado da error, en vez de decir que no existe', async () => {
+    conexion = 'cortada';
+    await expect(obtenerProducto('999')).rejects.toThrow('se cortó la conexión');
+  });
+
+  it('para corregir el precio al cobrar se lee solo de la base', async () => {
+    expect(await releerProducto(codigo(7))).toMatchObject({ nombre: 'Producto 89993' });
+    conexion = 'cortada';
+    await expect(releerProducto(codigo(7))).rejects.toThrow('se cortó la conexión');
+    conexion = 'colgada';
+    await expect(enMenosDe(5, () => releerProducto(codigo(7)))).rejects.toThrow('La base de datos no contesta.');
+  });
+});
+
 describe('«Rubros» sin conexión', () => {
   const lacteos = { id_categoria: LACTEOS, nombre: 'Lácteos', color: '#888888' };
   const fiambres = { id_categoria: FIAMBRES, nombre: 'Fiambres', color: '#888888' };
@@ -226,28 +299,21 @@ describe('«Rubros» sin conexión', () => {
     await cacheProductos(true);
 
     conexion = 'colgada';
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
-      const corte = new AbortController();
-      setTimeout(() => corte.abort(), 0);
-      return corte.signal;
-    });
-    expect(await listarCategorias()).toEqual([fiambres]);
-    expect(await listarProductosPorCategoria(FIAMBRES)).toHaveLength(30);
+    expect(await enMenosDe(5, listarCategorias)).toEqual([fiambres]);
+    expect(await enMenosDe(5, () => listarProductosPorCategoria(FIAMBRES))).toHaveLength(30);
   });
 
   it('si la caja ya sabía que no hay conexión, espera menos', async () => {
-    const limite = vi.spyOn(AbortSignal, 'timeout');
-    await listarProductosPorCategoria(FIAMBRES);
-
-    conexion = 'cortada';
+    cargar(30);
+    await cacheProductos(true);
+    conexion = 'colgada';
     await verificarConexion();
+    expect(await enMenosDe(1, () => listarProductosPorCategoria(FIAMBRES))).toHaveLength(30);
+
     // Pregunta igual: puede haber vuelto desde la última revisión.
     conexion = 'bien';
-    cargar(30);
-    expect(await listarProductosPorCategoria(FIAMBRES)).toHaveLength(30);
-
-    const [[conectada], [cortada]] = limite.mock.calls;
-    expect(cortada).toBeLessThan(conectada);
+    cargar(5);
+    expect(await listarProductosPorCategoria(FIAMBRES)).toHaveLength(35);
   });
 
   it('sin nada guardado falla, en vez de decir que no hay', async () => {
