@@ -20,11 +20,11 @@
  */
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, waitFor, within } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, within, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import VentaPOS from './VentaPOS';
 import type { Producto } from '../../shared/types/productos';
-import type { VentaConLineas } from '../../shared/types/ventas';
+import type { CarritoGuardado, Envase, VentaConLineas } from '../../shared/types/ventas';
 
 const yerba: Producto = {
   codigo_barras: '7790001',
@@ -251,28 +251,37 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     fiado,
   });
 
-  async function montarConVenta() {
+  /** Escanea una yerba, o arranca con el carrito que quedó guardado. */
+  async function montarConVenta({ copia = null, idUsuario = 1, envases = [] }: {
+    copia?: CarritoGuardado | null; idUsuario?: number; envases?: Envase[];
+  } = {}) {
     const registrar = vi.fn<Api['ventas']['registrar']>(() => registrada(null));
     const guardarVenta = vi.fn<Api['offline']['guardarVenta']>(() => ok(null));
     const registrarCompraFiado = vi.fn<Api['clientes']['registrarCompraFiado']>(() => ok(null));
     const verificarConexion = vi.fn<Api['offline']['verificarConexion']>(() => ok(true));
+    const guardarCopia = vi.fn<Api['carrito']['guardar']>(() => ok(null));
+    const crearCliente = vi.fn(() => ok({ ...cliente, id_cliente: 43, nombre: 'Despensa Luz' }));
+    const imprimir = vi.fn<Api['ticket']['imprimir']>(() => ok(null));
     const base = stubApi();
     window.api = {
       ...base,
-      clientes: { ...base.clientes, listar: () => ok([cliente]), registrarCompraFiado },
+      envases: { listar: () => ok(envases) },
+      ticket: { imprimir },
+      carrito: { recuperar: () => ok(copia), guardar: guardarCopia },
+      clientes: { listar: () => ok([cliente]), crear: crearCliente, registrarCompraFiado },
       offline: { verificarConexion, guardarVenta },
       ventas: { registrar },
     } as unknown as Api; // el stub cubre solo lo que esta pantalla usa
-    render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado pendientes={0} />);
+    render(<VentaPOS idUsuario={idUsuario} nombreCajero="Cajero de prueba" conectado pendientes={0} />);
 
     const usuario = userEvent.setup();
     await waitFor(() => expect(inputEscaneo()).toHaveFocus());
-    await escanear(usuario, '7790001');
+    if (!copia) await escanear(usuario, '7790001');
     await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
 
     const boton = (nombre: RegExp) => screen.getByRole('button', { name: nombre });
     return {
-      usuario, registrar, guardarVenta, registrarCompraFiado, verificarConexion,
+      usuario, registrar, guardarVenta, registrarCompraFiado, verificarConexion, guardarCopia, crearCliente, imprimir,
       pagarJusto: () => usuario.click(boton(/^Importe exacto/)),
       cobrar: async () => {
         const antes = registrar.mock.calls.length;
@@ -285,6 +294,8 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
         await usuario.type(screen.getByPlaceholderText('Sin identificar'), '80099999-1{Enter}');
       },
       cabecera: (n: number) => registrar.mock.calls[n][0].cabecera,
+      /** Lo que se recuperaría si la caja se cerrara ahora. */
+      copia: () => guardarCopia.mock.lastCall![0],
     };
   }
 
@@ -311,6 +322,27 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     await caja.cobrar();
 
     expect(caja.cabecera(0).referencia_externa).toBeTruthy();
+    expect(caja.cabecera(1).referencia_externa).toBe(caja.cabecera(0).referencia_externa);
+  });
+
+  it.each([
+    ['con F7 y traerla con el botón', true],
+    ['con el botón y traerla con F7', false],
+  ])('apartarla %s tampoco le cambia la referencia', async (_como, primeroLaTecla) => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementationOnce(falla);
+    const apretar = (conLaTecla: boolean, boton: RegExp) => (conLaTecla
+      ? caja.usuario.keyboard('{F7}')
+      : caja.usuario.click(screen.getByRole('button', { name: boton })));
+
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await apretar(primeroLaTecla, /^Retener/);
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+    await apretar(!primeroLaTecla, /^Recuperar/);
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+    await caja.cobrar();
+
     expect(caja.cabecera(1).referencia_externa).toBe(caja.cabecera(0).referencia_externa);
   });
 
@@ -379,5 +411,272 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
 
     await waitFor(() => expect(caja.guardarVenta).toHaveBeenCalledTimes(1));
     expect(caja.guardarVenta.mock.calls[0][0].cabecera).toMatchObject({ tipo_pago: 'credito', id_cliente: 42 });
+  });
+
+  // F12 no pasa por el botón, que es el que se apaga mientras se procesa.
+  it('F12 dos veces seguidas manda la venta una sola vez', async () => {
+    const caja = await montarConVenta();
+    let responder = () => {};
+    caja.registrar.mockImplementation(() => new Promise((listo) => {
+      responder = () => { void registrada(null).then(listo); };
+    }));
+
+    await caja.pagarJusto();
+    await caja.usuario.keyboard('{F12}{F12}');
+    await waitFor(() => expect(caja.registrar).toHaveBeenCalled());
+    await caja.usuario.keyboard('{F12}');
+    responder();
+    await screen.findByText(/Venta registrada/);
+
+    expect(caja.registrar).toHaveBeenCalledTimes(1);
+  });
+
+  it('F12 con el ticket abierto no manda nada', async () => {
+    const caja = await montarConVenta();
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await screen.findByText(/Venta registrada/);
+
+    await caja.usuario.keyboard('{F12}');
+    await caja.usuario.click(screen.getByRole('button', { name: 'No imprimir' }));
+
+    expect(caja.registrar).toHaveBeenCalledTimes(1);
+  });
+
+  // F7 aparta la venta en curso para traerla después. Los atajos siguen vivos
+  // debajo del ticket: apartar la que ya se cobró la dejaba lista para cobrarla
+  // de nuevo, y traer la apartada la perdía al cerrar.
+  it('F7 con el ticket abierto no aparta la venta que ya se cobró', async () => {
+    const caja = await montarConVenta();
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await screen.findByText(/Venta registrada/);
+
+    await caja.usuario.keyboard('{F7}');
+    await caja.usuario.click(screen.getByRole('button', { name: 'No imprimir' }));
+    await caja.usuario.keyboard('{F7}{F12}');
+
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+    expect(caja.registrar).toHaveBeenCalledTimes(1);
+  });
+
+  // El diálogo no retiene el foco: con Shift+Tab se llega a los botones de atrás.
+  it('ni con el botón «Retener», llegando con el teclado', async () => {
+    const caja = await montarConVenta();
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await screen.findByText(/Venta registrada/);
+
+    expect(screen.getByRole('button', { name: /^Retener/ })).toBeDisabled();
+  });
+
+  it('F7 con el ticket abierto no pierde la que estaba apartada', async () => {
+    const caja = await montarConVenta();
+    await caja.usuario.keyboard('{F7}');
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+    await escanear(caja.usuario, '7790001');
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+    await caja.pagarJusto();
+    await caja.cobrar();
+    await screen.findByText(/Venta registrada/);
+
+    await caja.usuario.keyboard('{F7}');
+    await caja.usuario.click(screen.getByRole('button', { name: 'No imprimir' }));
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+    await caja.usuario.keyboard('{F7}');
+
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+  });
+
+  it.each([
+    ['se confirman los precios', false],
+    ['se registra', true],
+  ])('F7 mientras %s tampoco la aparta', async (_momento, esperarEnvio) => {
+    const caja = await montarConVenta();
+    let responder = () => {};
+    caja.registrar.mockImplementation(() => new Promise((listo) => {
+      responder = () => { void registrada(null).then(listo); };
+    }));
+    await caja.pagarJusto();
+    await caja.usuario.keyboard(esperarEnvio ? '{F12}' : '{F12}{F7}');
+    await waitFor(() => expect(caja.registrar).toHaveBeenCalled());
+    if (esperarEnvio) await caja.usuario.keyboard('{F7}');
+    responder();
+    await caja.usuario.click(await screen.findByRole('button', { name: 'No imprimir' }));
+    await caja.usuario.keyboard('{F7}{F12}');
+
+    await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+    expect(caja.registrar).toHaveBeenCalledTimes(1);
+  });
+
+  // La fiada no abre ticket: vacía el carrito y avisa. Una pulsación que quedó
+  // en camino no puede volver a mandarla con lo que tenía antes de vaciarse.
+  it('F12 mantenido en una fiada la registra una sola vez', async () => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementation(() => registrada({ id_cliente: 42, monto: 18000 }));
+    await caja.fiarAlCliente();
+
+    const tecla = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F12' }));
+    await act(async () => {
+      for (let i = 0; i < 40; i++) { tecla(); await new Promise((r) => { setTimeout(r, 1); }); }
+    });
+    await screen.findByText(/Venta a crédito registrada|El carrito está vacío/);
+
+    expect(caja.registrar).toHaveBeenCalledTimes(1);
+  });
+
+  // El total descuenta el envase que trajo el cliente, pero las líneas iban con
+  // el precio entero: a la base no le cerraba la suma y rechazaba la venta.
+  describe('con un envase devuelto', () => {
+    const botella = (precio: number): Envase[] => [{ id_envase: 1, nombre: 'Botella', precio }];
+
+    it('las líneas suman el total, en la venta y en el ticket', async () => {
+      const caja = await montarConVenta({ envases: botella(3000) });
+      await caja.usuario.click(await screen.findByTitle('Marcar envase devuelto'));
+      await caja.usuario.click(screen.getByTitle('Sumar uno'));
+      await caja.pagarJusto();
+      await caja.cobrar();
+      await caja.usuario.click(await screen.findByRole('button', { name: /^Imprimir/ }));
+
+      const { cabecera, lineas } = caja.registrar.mock.calls[0][0];
+      expect(cabecera.total_pagado).toBe(30000);
+      expect(cabecera.pagos).toEqual([{ medio_pago: 'efectivo', monto: 30000 }]);
+      expect(lineas).toEqual([{ codigo_barras: '7790001', cantidad: 2, precio_unitario: 15000 }]);
+      expect(caja.imprimir.mock.calls[0][0].lineas).toEqual([{ nombre: 'Yerba Kurupí 1kg', cantidad: 2, precio_unitario: 15000 }]);
+    });
+
+    it('si vale más que el producto no se manda, y dice qué hacer', async () => {
+      const caja = await montarConVenta({ envases: botella(20000) });
+      await caja.usuario.click(await screen.findByTitle('Marcar envase devuelto'));
+      await caja.usuario.keyboard('{F12}');
+
+      expect(await screen.findByText(/El envase devuelto vale más que Yerba Kurupí 1kg/)).toBeInTheDocument();
+      expect(caja.registrar).not.toHaveBeenCalled();
+    });
+  });
+
+  it('dar de alta un cliente apretando dos veces crea uno solo', async () => {
+    const caja = await montarConVenta();
+    await caja.usuario.click(screen.getByRole('button', { name: /^Crédito$/ }));
+    await caja.usuario.type(screen.getByPlaceholderText('Consumidor final'), 'Despensa Luz');
+    await caja.usuario.click(await screen.findByRole('button', { name: /^Dar de alta «/ }));
+    const alta = screen.getByRole('button', { name: 'Dar de alta' });
+    await act(async () => { fireEvent.click(alta); fireEvent.click(alta); });
+
+    expect(caja.crearCliente).toHaveBeenCalledTimes(1);
+  });
+
+  // ── LA COPIA CON LA QUE SE RECUPERA EL CARRITO ────────────────────────────
+  //
+  // Con «Venta registrada» en pantalla el carrito ya está cobrado, pero la copia
+  // seguía guardada hasta cerrar el ticket: ir al Historial y volver, o un corte
+  // de luz, lo traía de vuelta listo para cobrarlo otra vez.
+  describe('la copia con la que se recupera el carrito', () => {
+    /** Más de lo que tarda en guardarse sola. */
+    const GUARDADO_MS = 3500;
+    const pasar = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    /** Como la devuelve el archivo: pasada por JSON. */
+    const aDisco = <T,>(dato: T): T => JSON.parse(JSON.stringify(dato));
+
+    beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
+
+    it('se guarda sola mientras la venta está en curso', async () => {
+      const caja = await montarConVenta();
+      await caja.pagarJusto();
+      await pasar(GUARDADO_MS);
+
+      expect(caja.copia().carrito).toMatchObject([{ codigo_barras: '7790001', cantidad: 1 }]);
+      expect(caja.copia().pagos).toEqual([{ medio_pago: 'efectivo', monto: 18000 }]);
+    });
+
+    it('queda vacía apenas entra la venta, y con el ticket abierto no se vuelve a guardar', async () => {
+      const caja = await montarConVenta();
+      await caja.pagarJusto();
+      await caja.cobrar();
+      await screen.findByText(/Venta registrada/);
+      expect(caja.copia().carrito).toEqual([]);
+
+      await pasar(GUARDADO_MS);
+      expect(caja.copia().carrito).toEqual([]);
+    });
+
+    it('después de cerrar el ticket, la venta siguiente se guarda como siempre', async () => {
+      const caja = await montarConVenta();
+      await caja.pagarJusto();
+      await caja.cobrar();
+      await caja.usuario.click(await screen.findByRole('button', { name: 'No imprimir' }));
+      await escanear(caja.usuario, '7790001');
+      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+      await pasar(GUARDADO_MS);
+
+      expect(caja.copia().carrito).toHaveLength(1);
+      expect(caja.copia().intento).toBeFalsy();
+    });
+
+    // La luz se puede cortar después de que la base registró la venta y antes de
+    // que la caja se entere. Ahí la copia no se llegó a vaciar.
+    it('sale antes que la venta y lleva su referencia, así cobrar lo recuperado no la duplica', async () => {
+      const antes = await montarConVenta();
+      let copiaAlMandar: CarritoGuardado | undefined;
+      antes.registrar.mockImplementation(() => {
+        copiaAlMandar = aDisco(antes.copia());
+        return new Promise(() => {});
+      });
+      await antes.pagarJusto();
+      await antes.usuario.keyboard('{F12}');
+      await waitFor(() => expect(copiaAlMandar).toBeDefined());
+      cleanup();
+
+      const despues = await montarConVenta({ copia: copiaAlMandar });
+      await despues.cobrar();
+
+      expect(despues.cabecera(0).referencia_externa).toBeTruthy();
+      expect(despues.cabecera(0).referencia_externa).toBe(antes.cabecera(0).referencia_externa);
+    });
+
+    it('también si la cobra otro cajero', async () => {
+      const antes = await montarConVenta();
+      antes.registrar.mockImplementation(falla);
+      await antes.pagarJusto();
+      await antes.cobrar();
+      const copia = aDisco(antes.copia());
+      cleanup();
+
+      const despues = await montarConVenta({ copia, idUsuario: 2 });
+      await despues.cobrar();
+
+      expect(despues.cabecera(0).id_usuario).toBe(2);
+      expect(despues.cabecera(0).referencia_externa).toBe(antes.cabecera(0).referencia_externa);
+    });
+
+    it('si a lo recuperado se le agrega algo, es otra venta', async () => {
+      const antes = await montarConVenta();
+      antes.registrar.mockImplementation(falla);
+      await antes.pagarJusto();
+      await antes.cobrar();
+      const copia = aDisco(antes.copia());
+      cleanup();
+
+      const despues = await montarConVenta({ copia });
+      await escanear(despues.usuario, '7790001');
+      await despues.pagarJusto();
+      await despues.cobrar();
+
+      expect(despues.registrar.mock.calls[0][0].lineas[0].cantidad).toBe(2);
+      expect(despues.cabecera(0).referencia_externa).not.toBe(antes.cabecera(0).referencia_externa);
+    });
+
+    it('la copia que dejó la 1.1.0, sin referencia, se recupera y se cobra igual', async () => {
+      const caja = await montarConVenta({ copia: {
+        carrito: [{ codigo_barras: '7790001', nombre: 'Yerba Kurupí 1kg', precio_unitario: 18000, cantidad: 1, stock_disponible: 8, iva: 10 }],
+        montoRecibido: 18000,
+        pagos: [{ medio_pago: 'efectivo', monto: 18000 }],
+        timestamp: 1,
+      } });
+      await caja.cobrar();
+
+      expect(caja.cabecera(0).referencia_externa).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await screen.findByText(/Venta registrada/)).toBeInTheDocument();
+    });
   });
 });

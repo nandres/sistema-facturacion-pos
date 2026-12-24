@@ -2,6 +2,7 @@ import { useEffect, useState, type JSX } from 'react';
 import type { Cuenta } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Campo, Etiqueta, Modal, Pestanas, TituloModulo, Vacio } from '../ui';
+import { useUnaALaVez } from '../hooks/useUnaALaVez';
 
 type Pestana = 'pagar' | 'recibir';
 
@@ -13,6 +14,7 @@ export default function Cuentas(): JSX.Element {
   const [mensaje, setMensaje] = useState<string | null>(null);
   const [modalCrear, setModalCrear] = useState(false);
   const [form, setForm] = useState({ nombreEntidad: '', monto: '', concepto: '', vencimiento: '' });
+  const { enCurso, unaALaVez } = useUnaALaVez();
 
   async function cargar() {
     setCargando(true);
@@ -162,7 +164,7 @@ export default function Cuentas(): JSX.Element {
           pie={
             <>
               <button type="button" onClick={() => setModalCrear(false)} className="ui-boton">Cancelar</button>
-              <button type="button" onClick={crearCuenta} disabled={!form.nombreEntidad || !form.monto} className="ui-boton pri">
+              <button type="button" onClick={() => unaALaVez(crearCuenta)} disabled={enCurso || !form.nombreEntidad || !form.monto} className="ui-boton pri">
                 Guardar
               </button>
             </>
@@ -170,7 +172,7 @@ export default function Cuentas(): JSX.Element {
         >
           <div
             className="space-y-2 p-3"
-            onKeyDown={(e) => { if (e.key === 'Enter' && form.nombreEntidad && form.monto) crearCuenta(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && form.nombreEntidad && form.monto) unaALaVez(crearCuenta); }}
           >
             <Campo rotulo={esPagar ? 'Proveedor' : 'Cliente'}>
               <input

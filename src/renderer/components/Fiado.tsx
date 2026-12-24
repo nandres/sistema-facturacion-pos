@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import type { ClienteFiado } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Caja, Campo, Fila, TituloModulo, Vacio } from '../ui';
+import { useUnaALaVez } from '../hooks/useUnaALaVez';
 
 export default function Fiado() {
   const [clientes, setClientes] = useState<ClienteFiado[]>([]);
@@ -15,16 +16,17 @@ export default function Fiado() {
   const [nuevoTel, setNuevoTel] = useState('');
   const [nuevoLimite, setNuevoLimite] = useState('');
   const [confirmarEliminar, setConfirmarEliminar] = useState<number | null>(null);
+  const { enCurso, unaALaVez } = useUnaALaVez();
 
   useEffect(() => { cargar(); }, []);
 
   useEffect(() => {
     if (!showNuevo && confirmarEliminar === null) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Enter' && !e.shiftKey && confirmarEliminar !== null) {
-        e.preventDefault();
-        eliminarCliente(confirmarEliminar, '');
-      }
+      // Enter no confirma la baja desde acá: es también con lo que se registra
+      // un cobro o un alta, y daba de baja al cliente que había quedado sin
+      // confirmar. Con el foco en «¿Confirmar?» sigue andando, como en
+      // cualquier botón.
       if (e.key === 'Escape') {
         e.preventDefault();
         if (showNuevo) {
@@ -40,7 +42,11 @@ export default function Fiado() {
 
   async function cargar() {
     const r = await window.api.clientes.listar();
-    if (r.ok) setClientes(r.data);
+    if (!r.ok) return;
+    setClientes(r.data);
+    // El que está elegido ahora, con su deuda nueva. No el que se acaba de
+    // cobrar: si ya pasaron al siguiente, el cobro iría al cliente equivocado.
+    setSelCliente((sel) => r.data.find((c) => c.id_cliente === sel?.id_cliente) ?? null);
   }
 
   function msg(texto: string, tipo: 'ok' | 'error') {
@@ -86,10 +92,6 @@ export default function Fiado() {
       msg(`Pago de ${formatearGs(monto)} registrado`, 'ok');
       setMontoPago('');
       cargar();
-      const actualizado = await window.api.clientes.listar();
-      if (actualizado.ok) {
-        setSelCliente(actualizado.data.find((c) => c.id_cliente === selCliente.id_cliente) || null);
-      }
     } else msg(r.mensaje, 'error');
   }
 
@@ -148,13 +150,13 @@ export default function Fiado() {
                   className="ui-campo num text-right"
                   value={nuevoLimite}
                   onChange={(e) => { const v = e.target.value.replace(/[^\d]/g, ''); setNuevoLimite(v ? Number(v).toLocaleString('es-PY') : ''); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); crearCliente(); } }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); unaALaVez(crearCliente); } }}
                 />
               </Campo>
             </div>
             <div className="mt-2 flex justify-end gap-1.5">
               <button type="button" onClick={() => setShowNuevo(false)} className="ui-boton">Cancelar</button>
-              <button type="button" onClick={crearCliente} className="ui-boton pri">Guardar cliente</button>
+              <button type="button" onClick={() => unaALaVez(crearCliente)} disabled={enCurso} className="ui-boton pri">Guardar cliente</button>
             </div>
           </Caja>
         </div>
@@ -191,7 +193,7 @@ export default function Fiado() {
                       <td className="!p-0">
                         <div className="flex items-center justify-center gap-1 py-px">
                           {c.saldo_deudor > 0 && (
-                            <button type="button" onClick={() => setSelCliente(c)} className="ui-boton !min-h-[18px] !px-2 !text-[11px]">
+                            <button type="button" onClick={() => { setSelCliente(c); setConfirmarEliminar(null); }} className="ui-boton !min-h-[18px] !px-2 !text-[11px]">
                               Cobrar
                             </button>
                           )}
@@ -239,11 +241,11 @@ export default function Fiado() {
                     placeholder="0"
                     value={montoPago}
                     onChange={(e) => { const v = e.target.value.replace(/[^\d]/g, ''); setMontoPago(v ? Number(v).toLocaleString('es-PY') : ''); }}
-                    onKeyDown={(e) => { if (e.key === 'Enter') pagarDeuda(); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') unaALaVez(pagarDeuda); }}
                     autoFocus
                   />
                 </Campo>
-                <button type="button" onClick={pagarDeuda} className="ui-boton pri mt-2 w-full">
+                <button type="button" onClick={() => unaALaVez(pagarDeuda)} disabled={enCurso} className="ui-boton pri mt-2 w-full">
                   Registrar cobro
                 </button>
               </div>

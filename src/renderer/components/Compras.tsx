@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { Proveedor, CompraDB } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Caja, Campo, Pestanas, TituloModulo, Vacio } from '../ui';
+import { useUnaALaVez } from '../hooks/useUnaALaVez';
 
 type Tab = 'proveedores' | 'nueva' | 'historial';
 
@@ -38,6 +39,7 @@ export default function Compras({ idUsuario }: Props) {
   const scanRef = useRef<HTMLInputElement>(null);
   const [mensaje, setMensaje] = useState('');
   const [tipoMensaje, setTipoMensaje] = useState<'ok' | 'error'>('ok');
+  const { enCurso, unaALaVez } = useUnaALaVez();
 
   const mostrarMensaje = useCallback((msg: string, tipo: 'ok' | 'error') => {
     setMensaje(msg);
@@ -176,7 +178,7 @@ export default function Compras({ idUsuario }: Props) {
                   className="grid grid-cols-4 gap-2"
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') { e.preventDefault(); setShowNuevoProv(false); }
-                    if (e.key === 'Enter' && provRazon.trim()) { e.preventDefault(); crearProveedor(); }
+                    if (e.key === 'Enter' && provRazon.trim()) { e.preventDefault(); unaALaVez(crearProveedor); }
                   }}
                 >
                   <Campo rotulo="RUC">
@@ -194,7 +196,7 @@ export default function Compras({ idUsuario }: Props) {
                 </div>
                 <div className="mt-2 flex justify-end gap-1.5">
                   <button type="button" onClick={() => setShowNuevoProv(false)} className="ui-boton">Cancelar</button>
-                  <button type="button" onClick={crearProveedor} className="ui-boton pri">Guardar proveedor</button>
+                  <button type="button" onClick={() => unaALaVez(crearProveedor)} disabled={enCurso} className="ui-boton pri">Guardar proveedor</button>
                 </div>
               </Caja>
             </div>
@@ -234,7 +236,7 @@ export default function Compras({ idUsuario }: Props) {
         <>
           <BarraHerramientas
             acciones={
-              <button type="button" onClick={guardarCompra} disabled={lineas.length === 0} className="ui-boton pri">
+              <button type="button" onClick={() => unaALaVez(guardarCompra)} disabled={enCurso || lineas.length === 0} className="ui-boton pri">
                 Guardar compra
               </button>
             }
@@ -264,7 +266,7 @@ export default function Compras({ idUsuario }: Props) {
                     placeholder="Escaneá el producto"
                     value={scanInput}
                     onChange={(e) => setScanInput(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); agregarLinea(); } }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); unaALaVez(agregarLinea); } }}
                   />
                 </Campo>
                 <Campo rotulo="Cantidad" className="w-28">
@@ -283,7 +285,7 @@ export default function Compras({ idUsuario }: Props) {
                     onChange={(e) => { const v = e.target.value.replace(/\D/g, ''); setCostoInput(v ? Number(v).toLocaleString('es-PY') : ''); }}
                   />
                 </Campo>
-                <button type="button" onClick={agregarLinea} className="ui-boton">Agregar línea</button>
+                <button type="button" onClick={() => unaALaVez(agregarLinea)} disabled={enCurso} className="ui-boton">Agregar línea</button>
               </div>
             </Caja>
           </div>

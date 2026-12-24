@@ -33,14 +33,24 @@ export interface LineaFiscal {
 }
 
 /**
+ * A cuánto se cobra cada unidad, con el envase devuelto ya descontado.
+ *
+ * Es el precio que viaja con la venta y el que sale en el ticket. La base suma
+ * las líneas y rechaza la venta si no dan el total, así que tienen que salir de
+ * la misma cuenta.
+ */
+export function precioCobrado(l: LineaFiscal): number {
+  return l.precio_unitario - (l.envase && l.envase.trajo ? l.envase.precio : 0);
+}
+
+/**
  * Lo que efectivamente se cobra por una línea.
  *
  * Es la única definición de esa cantidad en todo el sistema: el total, las
  * bases gravadas y el IVA salen todos de acá.
  */
 export function montoLinea(l: LineaFiscal): number {
-  const descuento = l.envase && l.envase.trajo ? l.envase.precio : 0;
-  return (l.precio_unitario - descuento) * l.cantidad;
+  return precioCobrado(l) * l.cantidad;
 }
 
 /** El descuento por envase devuelto de una línea. Cero si no trajo. */

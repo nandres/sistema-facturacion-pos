@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from 'react';
 import type { Producto } from '../../shared/types/productos';
-import type { MedioPagoManual, TipoPago, VentaInput, DatosTicket, PagoInput } from '../../shared/types/ventas';
+import type { MedioPagoManual, TipoPago, VentaInput, DatosTicket, PagoInput, IntentoDeCobro } from '../../shared/types/ventas';
 import { formatearGs, formatearGsConPrefijo } from '../utils/formatoGuarani';
 import { useComercio } from '../contexts/ComercioContext';
 import ProductEditorModal from './ProductEditorModal';
@@ -12,12 +12,14 @@ import {
 } from '../ui';
 import type { ReactNode } from 'react';
 import { determinarTipoPago } from '../../shared/calculos/pagos';
+import { precioCobrado } from '../../shared/calculos/fiscal';
 import { creditoDisponible, buscarPorNombre } from '../../shared/clientes/fiado';
 import { useFiado, type CondicionVenta } from '../hooks/useFiado';
 import { usePagos } from '../hooks/usePagos';
 import { useEscaner } from '../hooks/useEscaner';
 import { useCarrito } from '../hooks/useCarrito';
 import { useTicket } from '../hooks/useTicket';
+import { useUnaALaVez } from '../hooks/useUnaALaVez';
 import {
   agregarLinea, cambiarCantidadLinea, fijarCantidad, quitarLineaDelCarrito, type LineaCarrito,
 } from '../../shared/carrito/lineas';
@@ -110,7 +112,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const [procesando, setProcesando] = useState(false);
   const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
   const [carritoRecuperado, setCarritoRecuperado] = useState(false);
-  const [ventaRetenida, setVentaRetenida] = useState<{ carrito: LineaCarrito[]; pagos: PagoInput[] } | null>(null);
+  const [ventaRetenida, setVentaRetenida] = useState<{ carrito: LineaCarrito[]; pagos: PagoInput[]; intento: IntentoDeCobro | null } | null>(null);
 
   // Vista previa del ticket, error de impresion y el semaforo de la ticketera.
   const {
@@ -164,7 +166,13 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   // así que volver a cobrar lo mismo repite la referencia y la base lo reconoce.
   // Si el carrito cambió es otra venta: con la referencia vieja, la base
   // devolvería la anterior y las líneas nuevas no quedarían en ningún lado.
-  const intentoRef = useRef<{ contenido: string; referencia: string } | null>(null);
+  const intentoRef = useRef<IntentoDeCobro | null>(null);
+  // Con el ticket abierto, el carrito sigue a la vista pero ya está cobrado: no
+  // se guarda, no se aparta y no se vuelve a cobrar. Es un ref porque tiene que
+  // valer desde que la base responde, no desde el próximo dibujo.
+  const cobradaRef = useRef(false);
+  const { enCurso: cobrando, unaALaVez } = useUnaALaVez();
+  const { enCurso: dandoDeAlta, unaALaVez: unAltaALaVez } = useUnaALaVez();
 
   // Queda aca y no en useFiado porque devuelve el foco al input de escaneo,
   // que es cosa de la caja y no del credito.
@@ -189,23 +197,31 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       if (r.ok && r.data && r.data.carrito && r.data.carrito.length > 0) {
         setCarrito(r.data.carrito);
         setPagos(r.data.pagos ?? []);
+        intentoRef.current = r.data.intento ?? null;
         setCarritoRecuperado(true);
       }
     })();
   }, []);
 
+  function guardarCopia() {
+    window.api.carrito.guardar({
+      carrito: carritoRef.current,
+      montoRecibido: montoRecibido,
+      pagos: pagos,
+      timestamp: Date.now(),
+      intento: intentoRef.current,
+    });
+  }
+
+  function vaciarCopia() {
+    window.api.carrito.guardar({ carrito: [], montoRecibido: 0, pagos: [], timestamp: 0 });
+  }
+
   // Persistir carrito con debounce (cada 3s si hay cambios)
   useEffect(() => {
     if (carritoRecuperado) setCarritoRecuperado(false); // solo el primer restore
     const timer = setInterval(() => {
-      if (carritoRef.current.length > 0) {
-        window.api.carrito.guardar({
-          carrito: carritoRef.current,
-          montoRecibido: montoRecibido,
-          pagos: pagos,
-          timestamp: Date.now(),
-        });
-      }
+      if (carritoRef.current.length > 0 && !cobradaRef.current) guardarCopia();
     }, 3000);
     return () => clearInterval(timer);
   }, [carritoRecuperado, pagos]);
@@ -255,15 +271,17 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
     // Retener / recuperar la venta en curso.
     F7: () => {
+      if (cobrando || cobradaRef.current) return;
       if (ventaRetenida) {
         setCarrito(ventaRetenida.carrito);
         setPagos(ventaRetenida.pagos);
+        intentoRef.current = ventaRetenida.intento;
         setVentaRetenida(null);
         setMensajeInfo('Venta retenida recuperada.');
         return;
       }
       if (carrito.length === 0) return false;
-      setVentaRetenida({ carrito: [...carrito], pagos: [...pagos] });
+      setVentaRetenida({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
       resetearCarritoSinMsg();
       setMensajeInfo('Venta retenida. Presione F7 para recuperarla.');
     },
@@ -446,6 +464,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   // seguir viendo el mensaje que ya esta puesto despues de vaciar el carrito.
   function resetear(limpiarMsg: boolean) {
     intentoRef.current = null;
+    cobradaRef.current = false;
     setCarrito([]);
     setPagos([]);
     setCodigoEscaneo('');
@@ -461,7 +480,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     setRazonSocial('');
     setLineaSel(-1);
     if (limpiarMsg) limpiarMensajes();
-    window.api.carrito.guardar({ carrito: [], montoRecibido: 0, pagos: [], timestamp: 0 });
+    vaciarCopia();
     refocarEscaneo();
   }
 
@@ -554,11 +573,25 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     return true;
   }
 
+  // Dos F12 seguidos mandaban la venta dos veces: el atajo no pasa por el botón,
+  // que es lo único que se desactivaba, y recién después de revisar los precios.
   async function cobrar() {
+    if (cobradaRef.current) return;
+    await unaALaVez(cobrarCarrito);
+  }
+
+  async function cobrarCarrito() {
     limpiarMensajes();
 
     if (carrito.length === 0) {
       setMensajeError('El carrito está vacío.');
+      return;
+    }
+    // La base no admite un precio negativo. Sin red ni siquiera avisaría: la
+    // venta quedaría en la cola y se rechazaría después de cobrada.
+    const bajoCero = carrito.find((l) => precioCobrado(l) < 0);
+    if (bajoCero) {
+      setMensajeError(`El envase devuelto vale más que ${bajoCero.nombre}. Quitá la marca «E» de esa línea.`);
       return;
     }
     if (modoFiado) {
@@ -613,15 +646,19 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       lineas: carrito.map((l) => ({
         codigo_barras: l.codigo_barras,
         cantidad: l.cantidad,
-        precio_unitario: l.precio_unitario,
+        precio_unitario: precioCobrado(l),
       })),
     };
 
-    const contenido = JSON.stringify(payload);
+    // Sin el cajero: si a un carrito recuperado lo cobra otro, es la misma venta.
+    const contenido = JSON.stringify({ ...payload, cabecera: { ...payload.cabecera, id_usuario: undefined } });
     if (intentoRef.current?.contenido !== contenido) {
       intentoRef.current = { contenido, referencia: window.crypto.randomUUID() };
     }
     payload.cabecera.referencia_externa = intentoRef.current.referencia;
+    // Antes de mandarla: si se corta la luz con la venta en camino, el carrito
+    // vuelve con esta referencia y cobrarlo otra vez no la duplica.
+    guardarCopia();
 
     setProcesando(true);
     playCobrar();
@@ -682,12 +719,16 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         lineas: carrito.map((l) => ({
           nombre: l.nombre,
           cantidad: l.cantidad,
-          precio_unitario: l.precio_unitario,
+          precio_unitario: precioCobrado(l),
         })),
         ivaPorTasa: Object.keys(ivaPorTasa).length > 0 ? ivaPorTasa : undefined,
       };
       setDatosTicketPreview(datosTicket);
       setErrorTicket('');
+      // Ya entró: si ahora se cambia de pantalla o se corta la luz, este carrito
+      // no tiene que volver.
+      cobradaRef.current = true;
+      vaciarCopia();
     } catch (err) {
       console.error('[VentaPOS.cobrar]', err);
       playError();
@@ -730,15 +771,16 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       etiqueta: ventaRetenida ? 'Recuperar' : 'Retener',
       tecla: 'F7',
       tono: ventaRetenida ? 'alerta' : undefined,
-      desactivado: !ventaRetenida && carrito.length === 0,
+      desactivado: cobrando || datosTicketPreview !== null || (!ventaRetenida && carrito.length === 0),
       onClick: () => {
         if (ventaRetenida) {
           setCarrito(ventaRetenida.carrito);
           setPagos(ventaRetenida.pagos);
+          intentoRef.current = ventaRetenida.intento;
           setVentaRetenida(null);
           setMensajeInfo('Venta retenida recuperada.');
         } else {
-          setVentaRetenida({ carrito: [...carrito], pagos: [...pagos] });
+          setVentaRetenida({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
           resetearCarritoSinMsg();
           setMensajeInfo('Venta retenida. F7 para recuperarla.');
         }
@@ -1375,8 +1417,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
               <button type="button" onClick={() => setShowCrearCliente(false)} className="ui-boton">Cancelar</button>
               <button
                 type="button"
-                disabled={!nuevoClienteNombre.trim()}
-                onClick={async () => {
+                disabled={dandoDeAlta || !nuevoClienteNombre.trim()}
+                onClick={() => unAltaALaVez(async () => {
                   if (!nuevoClienteNombre.trim()) return;
                   const limite = parseInt(nuevoClienteLimite.replace(/\./g, '')) || 0;
                   const r = await window.api.clientes.crear({
@@ -1399,7 +1441,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                   });
                   setShowCrearCliente(false);
                   setNuevoClienteNombre(''); setNuevoClienteRuc(''); setNuevoClienteTel(''); setNuevoClienteLimite('');
-                }}
+                })}
                 className="ui-boton sel"
               >
                 Dar de alta
