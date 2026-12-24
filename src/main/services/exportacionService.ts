@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { listarVentas, obtenerDetalleVenta } from './ventaHistorialService';
+import { listarTodasLasVentas, listarLineasDeVentas } from './ventaHistorialService';
 import { log } from './logger';
 
 /**
@@ -89,7 +89,8 @@ export async function construirLibroVentas(
   hasta?: string,
   idUsuario?: number,
 ): Promise<{ buffer: Buffer; ventas: number }> {
-  const ventas = await listarVentas(desde, hasta, idUsuario);
+  const ventas = await listarTodasLasVentas(desde, hasta, idUsuario);
+  const lineasPorVenta = await listarLineasDeVentas(ventas.map((v) => v.id_venta));
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Sistema de Facturación';
   wb.created = new Date();
@@ -173,10 +174,8 @@ export async function construirLibroVentas(
   const filasDet: (string | number)[][] = [];
   let totalItems = 0;
   for (const v of ventas) {
-    const det = await obtenerDetalleVenta(v.id_venta);
-    if (!det) continue;
     const fecha = new Date(v.fecha_hora).toLocaleString('es-PY');
-    for (const l of det.lineas) {
+    for (const l of lineasPorVenta.get(v.id_venta) ?? []) {
       filasDet.push([v.id_venta, fecha, l.codigo_barras, l.nombre, l.cantidad, l.precio_unitario, l.cantidad * l.precio_unitario]);
       totalItems += l.cantidad;
     }

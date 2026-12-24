@@ -18,8 +18,6 @@ function getSaludo() {
   return 'Buenas noches';
 }
 
-const hoy = () => new Date().toISOString().slice(0, 10);
-
 export default function Home({ onNavigate, idUsuario, stockCritico, rol }: Props): JSX.Element {
   const [cajaAbierta, setCajaAbierta] = useState<boolean | null>(null);
   const [ventasHoy, setVentasHoy] = useState(0);
@@ -29,10 +27,10 @@ export default function Home({ onNavigate, idUsuario, stockCritico, rol }: Props
     try {
       const [rCaja, rVentas] = await Promise.all([
         window.api.caja.arqueoAbierto(idUsuario),
-        window.api.ventas.listar(hoy(), hoy(), idUsuario),
+        window.api.ventas.vendidoHoy(idUsuario),
       ]);
       setCajaAbierta(rCaja.ok && rCaja.data !== null);
-      if (rVentas.ok) setVentasHoy(rVentas.data.reduce((s, v) => s + v.total_pagado, 0));
+      if (rVentas.ok) setVentasHoy(rVentas.data);
     } catch { /* ignore */ }
     finally { setCargando(false); }
   }
