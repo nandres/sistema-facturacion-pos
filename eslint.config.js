@@ -20,6 +20,7 @@ const globalsNode = {
   fetch: 'readonly',
   crypto: 'readonly',
   AbortController: 'readonly',
+  AbortSignal: 'readonly',
   URL: 'readonly',
   queueMicrotask: 'readonly',
   NodeJS: 'readonly',

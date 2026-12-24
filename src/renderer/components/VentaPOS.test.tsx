@@ -453,6 +453,159 @@ describe('VentaPOS — Rubros', () => {
     await llega(lacteos);
     expect(boton(/^Rubros$/)).toBeInTheDocument();
   });
+
+  it('si un rubro no se puede leer avisa, y no deja los productos del anterior', async () => {
+    const { usuario } = await conRubros();
+    window.api.productos.listarPorCategoria = () =>
+      Promise.resolve({ ok: false, codigo: 'UNKNOWN', mensaje: 'Error al leer los productos del rubro.' });
+    await usuario.click(boton(/^Lácteos$/)!);
+    expect(await screen.findByText('Error al leer los productos del rubro.')).toBeInTheDocument();
+    expect(boton(/^Salame picado/)).not.toBeInTheDocument();
+  });
+});
+
+// ── EL LECTOR ESCRIBE DONDE ESTÉ EL FOCO ────────────────────────────────────
+//
+// Un clic en cualquier botón se lo llevaba: lo que se escaneaba después se
+// perdía sin aviso, y el Enter del lector volvía a apretar ese botón. En el
+// teclado en pantalla, un importe de 5 pasaba a ser 55.
+//
+// `escanear` no puede ver esa falla, porque hace clic en el campo antes de
+// escribir. Acá se lee como el lector, sin tocar nada.
+describe('VentaPOS — lo que se escanea después de un clic', () => {
+  type Usuario = ReturnType<typeof userEvent.setup>;
+
+  const bebidas: Categoria = { id_categoria: 5, nombre: 'Bebidas', color: '#888888' };
+  const lacteos: Categoria = { id_categoria: 6, nombre: 'Lácteos', color: '#888888' };
+  const agua: Producto = { ...yerba, codigo_barras: '7790002', nombre: 'Agua mineral', id_categoria: 5 };
+
+  const leer = (usuario: Usuario, codigo: string) => usuario.keyboard(`${codigo}{Enter}`);
+  const tocar = async (usuario: Usuario, nombre: string | RegExp) =>
+    usuario.click(await screen.findByRole('button', { name: nombre }));
+  const importe = () => screen.getByLabelText(/^Importe a cobrar/);
+  const entra = ({ codigo_barras }: Producto) => waitFor(() => expect(lineasConCodigo(codigo_barras)).toBe(1));
+
+  /** Con una venta empezada: un agua en el carrito. */
+  async function conVenta() {
+    window.api = {
+      ...stubApi([yerba, agua]),
+      categorias: { listar: () => ok([bebidas, lacteos]) },
+      clientes: { listar: () => ok([]), crear: () => ok({ id_cliente: 43, nombre: 'Despensa Luz' }) },
+    } as unknown as typeof window.api; // el stub cubre solo lo que esta pantalla usa
+    render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado pendientes={0} />);
+    const usuario = userEvent.setup();
+    await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+    await leer(usuario, agua.codigo_barras);
+    await entra(agua);
+    return usuario;
+  }
+
+  async function altaDeCliente(usuario: Usuario) {
+    await tocar(usuario, 'Crédito');
+    await usuario.type(screen.getByPlaceholderText('Consumidor final'), 'Despensa Luz');
+    await tocar(usuario, /^Dar de alta «/);
+  }
+
+  it.each<[string, (usuario: Usuario) => Promise<void>]>([
+    ['abrir Rubros', async (u) => {
+      await tocar(u, 'Rubros');
+      await screen.findByRole('button', { name: 'Cerrar rubros' });
+    }],
+    ['elegir un rubro', async (u) => {
+      await tocar(u, 'Rubros');
+      await tocar(u, 'Lácteos');
+      await screen.findByText('Sin productos en este rubro');
+    }],
+    ['elegir un producto en Rubros', async (u) => {
+      await tocar(u, 'Rubros');
+      await tocar(u, /^Agua mineral/);
+    }],
+    ['cerrar Rubros', async (u) => {
+      await tocar(u, 'Rubros');
+      await tocar(u, 'Cerrar rubros');
+    }],
+    ['cerrar Productos', async (u) => {
+      await tocar(u, 'Productos');
+      await u.click(screen.getByText('Cerrar'));
+    }],
+    ['cerrar Productos con Escape', async (u) => {
+      await tocar(u, 'Productos');
+      await u.keyboard('{Escape}');
+    }],
+    ['cancelar el alta de un cliente', async (u) => {
+      await altaDeCliente(u);
+      await tocar(u, 'Cancelar');
+    }],
+    ['dar de alta un cliente', async (u) => {
+      await altaDeCliente(u);
+      await tocar(u, 'Dar de alta');
+      await waitFor(() => expect(screen.queryByText('Alta de cliente en cuenta corriente')).not.toBeInTheDocument());
+    }],
+    ['quitar un pago', async (u) => {
+      await tocar(u, 'Importe exacto');
+      await tocar(u, 'Quitar pago');
+    }],
+    ['usar el teclado en pantalla', async (u) => {
+      await tocar(u, '5');
+    }],
+    ['que COBRAR no se pueda', async (u) => {
+      await tocar(u, 'Crédito');
+      await tocar(u, /^COBRAR/);
+      await screen.findByText('Seleccioná un cliente para la venta a crédito.');
+    }],
+    ['tocar donde no hay nada', async (u) => {
+      await u.click(screen.getByText('IVA incluido'));
+    }],
+    ['apretar el botón derecho', async (u) => {
+      await u.pointer({ keys: '[MouseRight]', target: screen.getByText('IVA incluido') });
+    }],
+    ['apretar un botón con el teclado', async (u) => {
+      (await screen.findByRole('button', { name: 'Rubros' })).focus();
+      await u.keyboard('{Enter}');
+      await screen.findByRole('button', { name: 'Cerrar rubros' });
+    }],
+  ])('después de %s, entra', async (_, hacer) => {
+    const usuario = await conVenta();
+    await hacer(usuario);
+    await leer(usuario, yerba.codigo_barras);
+    await entra(yerba);
+  });
+
+  // Prende el desplazamiento automático de Chromium, que se queda con la primera
+  // tecla: el código entraba sin su primer dígito.
+  it('apretar la rueda del mouse no hace nada', async () => {
+    await conVenta();
+    const sigue = fireEvent.mouseDown(screen.getByText('IVA incluido'), { button: 1 });
+    expect(sigue).toBe(false);
+  });
+
+  it('el Enter del lector no vuelve a apretar la tecla del importe', async () => {
+    const usuario = await conVenta();
+    await tocar(usuario, '5');
+    await leer(usuario, yerba.codigo_barras);
+    expect(importe()).toHaveValue('5');
+  });
+
+  it('un campo que se tocó a propósito se queda con el foco', async () => {
+    const usuario = await conVenta();
+    await usuario.click(importe());
+    await usuario.keyboard('5000');
+    expect(importe()).toHaveValue('5.000');
+
+    const medioDePago = screen.getByRole('combobox');
+    await usuario.click(medioDePago);
+    expect(medioDePago).toHaveFocus();
+  });
+
+  it('con una ventana abierta no entra por atrás', async () => {
+    const usuario = await conVenta();
+    await tocar(usuario, /^Cancelar venta/);
+    // Deja el foco en ningún lado, igual que un clic en la caja.
+    await usuario.click(document.querySelector('.ui-velo')!);
+    await leer(usuario, yerba.codigo_barras);
+    expect(inputEscaneo()).toHaveValue('');
+    expect(lineasConCodigo(yerba.codigo_barras)).toBe(0);
+  });
 });
 
 // ── EL COBRO QUE SE QUEDA SIN RESPUESTA ─────────────────────────────────────
@@ -655,6 +808,47 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
 
     await waitFor(() => expect(caja.guardarVenta).toHaveBeenCalledTimes(1));
     expect(caja.guardarVenta.mock.calls[0][0].cabecera).toMatchObject({ tipo_pago: 'credito', id_cliente: 42 });
+  });
+
+  // Con la base lejos se alcanza a dibujar el cobro en curso, con el campo del
+  // lector desactivado. Así no toma el foco: hay que dárselo cuando se reactiva.
+  describe('si la base tarda', () => {
+    async function cobrarDeLejos(caja: Awaited<ReturnType<typeof montarConVenta>>, respuesta: Api['ventas']['registrar']) {
+      let responder = () => {};
+      caja.registrar.mockImplementation((venta) => new Promise((listo) => { responder = () => listo(respuesta(venta)); }));
+      await caja.usuario.keyboard('{F12}');
+      await waitFor(() => expect(inputEscaneo()).toBeDisabled());
+
+      // Dos cosas que en Electron pasan y acá no: el campo que se desactiva pierde
+      // el foco, y un `setTimeout` de cero corre antes de que React dibuje.
+      const otro = document.body.appendChild(document.createElement('button'));
+      otro.focus();
+      otro.remove();
+      const real = globalThis.setTimeout;
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((hacer: () => void, ms?: number) => (
+        ms ? real(hacer, ms) : queueMicrotask(hacer)
+      )) as typeof setTimeout);
+      responder();
+      await waitFor(() => expect(inputEscaneo()).toBeEnabled());
+    }
+
+    it.each<[string, Api['ventas']['registrar']]>([
+      ['fiada', () => registrada({ id_cliente: 42, monto: 18000 })],
+      ['que no se aceptó', falla],
+    ])('después de una venta %s, el foco vuelve al lector', async (_, respuesta) => {
+      const caja = await montarConVenta();
+      await caja.fiarAlCliente();
+      await cobrarDeLejos(caja, respuesta);
+      await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+    });
+
+    it('con el ticket abierto, el foco es de la ventana', async () => {
+      const caja = await montarConVenta();
+      await caja.pagarJusto();
+      await cobrarDeLejos(caja, () => registrada(null));
+      const ventana = (await screen.findByText(/^Venta registrada/)).closest('.ui-modal');
+      await waitFor(() => expect(ventana).toHaveFocus());
+    });
   });
 
   // F12 no pasa por el botón, que es el que se apaga mientras se procesa.

@@ -80,6 +80,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     subtotalBruto, unidades,
   } = useCarrito();
 
+  const [procesando, setProcesando] = useState(false);
+
   // El input de escaneo y sus dos modos. `refocarEscaneo` es lo que sostiene
   // la regla de oro: el lector termina cada lectura con Enter y el input no
   // puede perder el foco durante el cobro.
@@ -93,7 +95,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     dropdownAbierto, setDropdownAbierto,
     inputEscaneoRef, timeoutBusqueda, dropdownRef,
     refocarEscaneo,
-  } = useEscaner();
+  } = useEscaner(procesando);
 
   // Lo que el cliente entrega. Recibe `total` porque los pagos no saben sumar
   // productos: solo comparan contra lo que hay que cobrar.
@@ -109,7 +111,6 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
   const [mensajeError, setMensajeError] = useState<string | null>(null);
   const [mensajeInfo, setMensajeInfo] = useState<string | null>(null);
-  const [procesando, setProcesando] = useState(false);
   const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
   const [carritoRecuperado, setCarritoRecuperado] = useState(false);
   const [ventaRetenida, setVentaRetenida] = useState<{ carrito: LineaCarrito[]; pagos: PagoInput[]; intento: IntentoDeCobro | null } | null>(null);
@@ -482,7 +483,10 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       // otro o se cerró Rubros, esta respuesta ya no va.
       if (rubroRef.current !== id) return;
       if (r.ok) setProductosPorCat(r.data);
-      setMostrarBrowser(true);
+      else setMensajeError(r.mensaje);
+      // Si falla se cierra: quedaban a la vista los productos del rubro anterior,
+      // con el nombre del nuevo.
+      setMostrarBrowser(r.ok);
     } finally { if (rubroRef.current === id) setCatCargando(false); }
   }
 
@@ -767,7 +771,6 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       setMensajeError('Error inesperado al registrar la venta.');
     } finally {
       setProcesando(false);
-      refocarEscaneo();
     }
   }
 
@@ -1468,6 +1471,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                   });
                   setShowCrearCliente(false);
                   setNuevoClienteNombre(''); setNuevoClienteRuc(''); setNuevoClienteTel(''); setNuevoClienteLimite('');
+                  refocarEscaneo();
                 })}
                 className="ui-boton sel"
               >
