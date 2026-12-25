@@ -1,7 +1,8 @@
 /**
  * @vitest-environment jsdom
  *
- * El envío de la cola offline desde la pantalla principal.
+ * El envío de la cola offline desde la pantalla principal, y el stock bajo mínimo
+ * que muestra el menú.
  *
  * ── POR QUÉ ESTA PRUEBA EXISTE ─────────────────────────────────────────────
  *
@@ -11,8 +12,9 @@
  * aplicación o encolar otra, mientras la pantalla prometía que se iba a
  * sincronizar sola.
  */
+import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, cleanup, act } from '@testing-library/react';
+import { render, cleanup, act, fireEvent, screen, within } from '@testing-library/react';
 import App from './App';
 
 const ok = <T,>(data: T) => Promise.resolve({ ok: true as const, data });
@@ -119,5 +121,146 @@ describe('App — la cola offline', () => {
     hayRed = true;
     await avanzar(CONSULTA_MS * 2);
     expect(sincronizar).not.toHaveBeenCalled();
+  });
+});
+
+// El menú decía «Nada por reponer.» sin haber leído nada, y si la lectura fallaba se
+// callaba el error.
+describe('App — el stock bajo mínimo', () => {
+  const ERROR = 'Error al consultar stock crítico: TypeError: fetch failed';
+  type Stock = Awaited<ReturnType<typeof window.api.stock.critico>>;
+  const fallo: Stock = { ok: false, codigo: 'UNKNOWN', mensaje: ERROR };
+  const faltan = (cuantos: number): Stock => ({
+    ok: true,
+    data: Array.from({ length: cuantos }, (_, i) => ({ codigo_barras: `${i}`, nombre: `Producto ${i}`, stock: 1, precio_venta: 1000 })),
+  });
+
+  const critico = vi.fn<typeof window.api.stock.critico>();
+
+  beforeEach(() => {
+    critico.mockReset().mockResolvedValue(faltan(0));
+    Object.assign(window.api, {
+      stock: { critico },
+      usuarios: {
+        autenticar: () => ok({ id_usuario: 1, nombre_empleado: 'Ana', rol: 'admin' }),
+        cerrarSesion: () => ok(null),
+      },
+      caja: { arqueoAbierto: () => ok(null) },
+      ventas: { vendidoHoy: () => ok(0) },
+    });
+  });
+
+  async function entrar() {
+    fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'ANA' } });
+    fireEvent.change(document.getElementById('login-pass')!, { target: { value: 'clave' } });
+    fireEvent.submit(screen.getByLabelText('Usuario').closest('form')!);
+    await avanzar(0);
+  }
+
+  async function abrirYEntrar() {
+    render(<App />);
+    await avanzar(0);
+    await entrar();
+  }
+
+  const recuadro = () => within(screen.getByText('Stock bajo mínimo').closest<HTMLElement>('.ui-caja')!);
+
+  it('si no se puede leer muestra el error, y cuando vuelve la conexión se va solo', async () => {
+    critico.mockResolvedValue(fallo);
+    await abrirYEntrar();
+    expect(recuadro().getByText(ERROR)).toHaveClass('text-ui-pel');
+    expect(recuadro().queryByText('Nada por reponer.')).not.toBeInTheDocument();
+
+    critico.mockResolvedValue(faltan(0));
+    await avanzar(CONSULTA_MS);
+    expect(recuadro().queryByText(ERROR)).not.toBeInTheDocument();
+    expect(recuadro().getByText('Nada por reponer.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /bajo mínimo$/ })).not.toBeInTheDocument();
+  });
+
+  it('tampoco asegura nada si la consulta ni siquiera vuelve con un error', async () => {
+    critico.mockRejectedValue(new Error('sin respuesta'));
+    await abrirYEntrar();
+    expect(recuadro().getByText('Error al cargar el stock.')).toHaveClass('text-ui-pel');
+    expect(recuadro().queryByText('Nada por reponer.')).not.toBeInTheDocument();
+  });
+
+  it('si falla después, lo que se sabía queda, acá y arriba', async () => {
+    critico.mockResolvedValue(faltan(3));
+    await abrirYEntrar();
+    expect(recuadro().getByText('3')).toBeInTheDocument();
+
+    critico.mockResolvedValue(fallo);
+    await avanzar(CONSULTA_MS);
+    expect(recuadro().getByText(ERROR)).toBeInTheDocument();
+    expect(recuadro().getByText('3')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '3 bajo mínimo' })).toBeInTheDocument();
+  });
+
+  // Antes de entrar la base puede no dejar leerlo, o no haber internet todavía: ese
+  // error no es de quien entra, y esperar a la consulta siguiente son 30 segundos.
+  it('lo lee al entrar, y no arrastra un error de antes', async () => {
+    critico.mockResolvedValue(fallo);
+    render(<App />);
+    await avanzar(CONSULTA_MS);
+
+    critico.mockResolvedValue(faltan(2));
+    await entrar();
+    expect(recuadro().getByText('2')).toBeInTheDocument();
+    expect(recuadro().queryByText(ERROR)).not.toBeInTheDocument();
+  });
+
+  // La caja pasa de un cajero a otro sin cerrar la aplicación.
+  it('al cambiar de usuario deja de leerlo, y al que entra no le queda nada del anterior', async () => {
+    critico.mockResolvedValueOnce(faltan(3));
+    await abrirYEntrar();
+    let fallarLaDeAntes = () => {};
+    critico.mockImplementationOnce(() => new Promise((listo) => { fallarLaDeAntes = () => listo(fallo); }));
+    await avanzar(CONSULTA_MS);
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Sistema' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cambiar de usuario' }));
+    await avanzar(CONSULTA_MS * 2);
+    expect(critico).toHaveBeenCalledTimes(2);
+
+    critico.mockImplementation(() => new Promise(() => undefined));
+    await entrar();
+    fallarLaDeAntes();
+    await avanzar(0);
+    expect(recuadro().getByText('…')).toBeInTheDocument();
+    expect(recuadro().queryByText(ERROR)).not.toBeInTheDocument();
+  });
+
+  it('mientras se espera la primera respuesta no asegura nada', async () => {
+    critico.mockImplementation(() => new Promise(() => undefined));
+    await abrirYEntrar();
+    expect(recuadro().getByText('…')).toBeInTheDocument();
+    expect(recuadro().queryByText('Nada por reponer.')).not.toBeInTheDocument();
+  });
+
+  // Con la red colgada una consulta puede tardar minutos, y la de los 30 segundos
+  // siguientes sale igual.
+  it('una consulta vieja que falla tarde no tapa a la que ya contestó', async () => {
+    let fallarLaVieja = () => {};
+    critico.mockImplementationOnce(() => new Promise((listo) => { fallarLaVieja = () => listo(fallo); }));
+    await abrirYEntrar();
+    critico.mockResolvedValue(faltan(2));
+    await avanzar(CONSULTA_MS);
+    expect(recuadro().getByText('2')).toBeInTheDocument();
+
+    fallarLaVieja();
+    await avanzar(0);
+    expect(recuadro().queryByText(ERROR)).not.toBeInTheDocument();
+  });
+
+  it('pero si todavía no contestó ninguna otra, sí avisa', async () => {
+    const pendientesDeFallar: (() => void)[] = [];
+    critico.mockImplementation(() => new Promise((listo) => { pendientesDeFallar.push(() => listo(fallo)); }));
+    await abrirYEntrar();
+    await avanzar(CONSULTA_MS);
+    expect(critico).toHaveBeenCalledTimes(2);
+
+    pendientesDeFallar[0]();
+    await avanzar(0);
+    expect(recuadro().getByText(ERROR)).toBeInTheDocument();
   });
 });

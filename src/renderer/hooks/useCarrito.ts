@@ -27,8 +27,10 @@ import {
   calcularTotal, calcularIvaPorTasa, calcularIvaTotal, calcularBasePorTasa,
   calcularDescuentoTotal, descuentoLinea as descuentoDeLinea,
 } from '../../shared/calculos/fiscal';
+import { useLista } from './useLista';
 
-export function useCarrito() {
+/** `conectado`: si los envases no se pudieron leer, se los vuelve a pedir mientras lo esté. */
+export function useCarrito(conectado: boolean) {
   const [carrito, setCarrito] = useState<LineaCarrito[]>([]);
 
   // Linea sobre la que actuan F3 (cantidad) y F4 (anular). Arranca en la
@@ -36,7 +38,9 @@ export function useCarrito() {
   // veces; las flechas mueven la seleccion cuando el desplegable esta cerrado.
   const [lineaSel, setLineaSel] = useState(-1);
 
-  const [envasesList, setEnvasesList] = useState<Envase[]>([]);
+  const {
+    lista: envasesList, aviso: avisoEnvases, cargar: cargarEnvases,
+  } = useLista<Envase>(() => window.api.envases.listar(), 'Error al cargar los envases.', { insistir: conectado });
 
   // Espejo del carrito para leerlo desde temporizadores y atajos sin volver a
   // suscribirlos en cada cambio.
@@ -69,9 +73,7 @@ export function useCarrito() {
   );
   const unidades = useMemo(() => carrito.reduce((a, l) => a + l.cantidad, 0), [carrito]);
 
-  useEffect(() => {
-    window.api.envases.listar().then((r) => { if (r.ok) setEnvasesList(r.data); });
-  }, []);
+  useEffect(() => { void cargarEnvases(); }, []);
 
   // Red de seguridad: la seleccion no puede quedar apuntando fuera del carrito
   // despues de anular una linea. Quien agrega la mueve explicitamente.
@@ -82,7 +84,7 @@ export function useCarrito() {
   return {
     carrito, setCarrito, carritoRef,
     lineaSel, setLineaSel,
-    envasesList, setEnvasesList,
+    envasesList, avisoEnvases,
     total, ivaPorTasa, ivaTotal, basePorTasa,
     descuentoLinea, descuentoTotal,
     subtotalBruto, unidades,

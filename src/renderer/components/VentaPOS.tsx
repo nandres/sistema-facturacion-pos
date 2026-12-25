@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type JSX, type SetStateAction } from 'react';
 import { flushSync } from 'react-dom';
-import type { Producto } from '../../shared/types/productos';
+import type { Categoria, Producto } from '../../shared/types/productos';
 import type { MedioPagoManual, TipoPago, VentaInput, DatosTicket, PagoInput, IntentoDeCobro } from '../../shared/types/ventas';
 import { formatearGs, formatearGsConPrefijo } from '../utils/formatoGuarani';
 import { useComercio } from '../contexts/ComercioContext';
@@ -20,6 +20,7 @@ import { usePagos } from '../hooks/usePagos';
 import { useEscaner } from '../hooks/useEscaner';
 import { useCarrito } from '../hooks/useCarrito';
 import { useTicket } from '../hooks/useTicket';
+import { useLista } from '../hooks/useLista';
 import { useUnaALaVez } from '../hooks/useUnaALaVez';
 import {
   agregarLinea, cambiarCantidadLinea, fijarCantidad, quitarLineaDelCarrito, type LineaCarrito,
@@ -92,11 +93,11 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const {
     carrito, setCarrito, carritoRef,
     lineaSel, setLineaSel,
-    envasesList,
+    envasesList, avisoEnvases,
     total, ivaPorTasa, ivaTotal, basePorTasa,
     descuentoLinea, descuentoTotal,
     subtotalBruto, unidades,
-  } = useCarrito();
+  } = useCarrito(conectado);
 
   const [procesando, setProcesando] = useState(false);
 
@@ -141,7 +142,9 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   } = useTicket();
   const [editorAbierto, setEditorAbierto] = useState(false);
   const [codigoCrearProducto, setCodigoCrearProducto] = useState<string | null>(null);
-  const [categorias, setCategorias] = useState<{ id_categoria: number; nombre: string; color: string }[]>([]);
+  const {
+    lista: categorias, aviso: avisoRubros, cargar: cargarRubros,
+  } = useLista<Categoria>(() => window.api.categorias.listar(), 'Error al cargar los rubros.', { insistir: conectado });
   const [catSeleccionada, setCatSeleccionada] = useState<number | null>(null);
   const [productosPorCat, setProductosPorCat] = useState<Producto[]>([]);
   const [catCargando, setCatCargando] = useState(false);
@@ -177,11 +180,11 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     razonSocial, setRazonSocial,
     clienteSeleccionado,
     condicionVenta,
-    cargarClientesFiado,
+    cargarClientesFiado, avisoClientes, sinLeerClientes, clientesAlDia,
     toggleFiado,
     aplicarCliente,
     buscarClientePorRuc,
-  } = useFiado();
+  } = useFiado(conectado);
 
   const [nroCaja] = useState(leerNroCaja);
 
@@ -215,7 +218,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
   useEffect(() => {
     inputEscaneoRef.current?.focus();
-    window.api.categorias.listar().then((r) => { if (r.ok) setCategorias(r.data); });
+    void cargarRubros();
     // Los clientes se cargan desde el arranque, no recien al fiar: el RUC de la
     // cabecera busca contra esta lista y tiene que responder en la primera venta.
     cargarClientesFiado();
@@ -1276,6 +1279,18 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
             )}
           </div>
 
+          {/* Fijos, y no con los de abajo, que se van a los seis segundos o con la
+              lectura siguiente: la «E» y Rubros siguen faltando. */}
+          {avisoEnvases && (
+            <div className="shrink-0 border-t border-ui-bd">
+              <Aviso tono="peligro">No se puede marcar el envase devuelto. {avisoEnvases}</Aviso>
+            </div>
+          )}
+          {avisoRubros && (
+            <div className="shrink-0 border-t border-ui-bd">
+              <Aviso tono="peligro">Rubros no está disponible. {avisoRubros}</Aviso>
+            </div>
+          )}
           {(mensajeError || mensajeInfo) && (
             <div className="shrink-0 border-t border-ui-bd">
               <Aviso tono={mensajeError ? 'peligro' : mensajeInfo?.includes('sin conexión') ? 'alerta' : 'ok'}>
@@ -1308,13 +1323,17 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                 {razonSocial.trim() ? razonSocial : 'Consumidor final'}
                 {modoFiado && (
                   <span className="mt-1 block text-ui-pel">
-                    La venta a crédito necesita un cliente. Buscalo con <Tecla>F1</Tecla>.
+                    La venta a crédito necesita un cliente.{!sinLeerClientes && <> Buscalo con <Tecla>F1</Tecla>.</>}
                   </span>
                 )}
               </p>
             )}
 
-            {modoFiado && !clienteCredito && razonSocial.trim() && resultadosFiado.length === 0 && !showCrearCliente && (
+            {modoFiado && avisoClientes && (
+              <div className="mt-1.5"><Aviso tono="peligro">{avisoClientes}</Aviso></div>
+            )}
+
+            {modoFiado && clientesAlDia && !clienteCredito && razonSocial.trim() && resultadosFiado.length === 0 && !showCrearCliente && (
               <button
                 type="button"
                 onClick={() => { setNuevoClienteNombre(razonSocial.trim()); setNuevoClienteRuc(rucCliente.trim()); setShowCrearCliente(true); }}

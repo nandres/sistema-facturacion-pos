@@ -72,7 +72,9 @@ export default function App(): JSX.Element {
   const { tema, toggle: toggleTema } = useTema();
   const [usuario, setUsuario] = useState<UsuarioSesion | null>(null);
   const [pantalla, setPantalla] = useState<Pantalla>('caja');
-  const [stockCritico, setStockCritico] = useState(0);
+  // null mientras no se sepa: un cero diría que no falta nada.
+  const [stockCritico, setStockCritico] = useState<number | null>(null);
+  const [errorStock, setErrorStock] = useState<string | null>(null);
   const [conectado, setConectado] = useState(true);
   const [pendientes, setPendientes] = useState(0);
   const [fallidas, setFallidas] = useState(0);
@@ -103,13 +105,6 @@ export default function App(): JSX.Element {
     } catch { /* ignore */ }
   }
 
-  async function checkStock() {
-    try {
-      const r = await window.api.stock.critico();
-      if (r.ok) setStockCritico(r.data.length);
-    } catch { /* ignore */ }
-  }
-
   async function sincronizarPendientes() {
     if (pendientes === 0) return;
     const conectado = await window.api.offline.verificarConexion();
@@ -125,15 +120,48 @@ export default function App(): JSX.Element {
 
   useEffect(() => {
     checkEstado();
-    checkStock();
     checkUpdates();
-    timerRef.current = setInterval(() => {
-      checkEstado(true);
-      checkStock();
-    }, 30000);
+    timerRef.current = setInterval(() => { checkEstado(true); }, 30000);
 
     return () => { clearInterval(timerRef.current); };
   }, []);
+
+  // El stock se lee recién con alguien adentro. Antes puede no haber internet
+  // todavía, o la base no dejar leerlo, y quien entra vería ese error en el menú
+  // hasta la consulta siguiente.
+  useEffect(() => {
+    if (!usuario) return;
+    let pedidas = 0;
+    let mostrada = 0;
+
+    async function leerStock(): Promise<void> {
+      const esta = ++pedidas;
+      let faltan: number | null = null;
+      let fallo = 'Error al cargar el stock.';
+      try {
+        const r = await window.api.stock.critico();
+        if (r.ok) faltan = r.data.length;
+        else fallo = r.mensaje;
+      } catch { /* queda el error de arriba */ }
+      // Con la red colgada una consulta puede tardar minutos, y mientras tanto salen
+      // las siguientes. Se descarta solo si ya contestó una posterior: esperar a la
+      // última sería no mostrar nunca nada.
+      if (esta < mostrada) return;
+      mostrada = esta;
+      if (faltan !== null) setStockCritico(faltan);
+      setErrorStock(faltan === null ? fallo : null);
+    }
+
+    void leerStock();
+    const reloj = setInterval(leerStock, 30_000);
+
+    return () => {
+      mostrada = Infinity;
+      clearInterval(reloj);
+      setStockCritico(null);
+      setErrorStock(null);
+    };
+  }, [usuario]);
 
   // Navegacion global, sobre Ctrl. Va con prioridad de aplicacion: si la
   // pantalla activa usa la misma combinacion, la consume primero.
@@ -311,7 +339,7 @@ export default function App(): JSX.Element {
                 {fallidas} sin registrar
               </button>
             )}
-            {stockCritico > 0 && (
+            {!!stockCritico && (
               <button
                 type="button"
                 onClick={() => setPantalla('stock')}
@@ -345,7 +373,7 @@ export default function App(): JSX.Element {
       )}
 
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {pantallaEfectiva === 'home' && <Home onNavigate={setPantalla} idUsuario={usuario.id_usuario} stockCritico={stockCritico} rol={usuario.rol} />}
+        {pantallaEfectiva === 'home' && <Home onNavigate={setPantalla} idUsuario={usuario.id_usuario} stockCritico={stockCritico} errorStock={errorStock} rol={usuario.rol} />}
         {pantallaEfectiva === 'caja' && (
           <VentaPOS
             idUsuario={usuario.id_usuario}

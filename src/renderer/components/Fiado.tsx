@@ -11,6 +11,7 @@ export default function Fiado() {
   const [mensaje, setMensaje] = useState('');
   const [tipoMensaje, setTipoMensaje] = useState<'ok' | 'error'>('ok');
   const [errorLista, setErrorLista] = useState<string | null>(null);
+  const [cargando, setCargando] = useState(true);
   // Lo último que salió bien, mientras la lista no lo muestre. Con la deuda vieja
   // a la vista y sin este aviso parece que el cobro no entró, y se cobra de nuevo.
   const [sinReflejar, setSinReflejar] = useState('');
@@ -47,6 +48,7 @@ export default function Fiado() {
 
   async function cargar() {
     const esta = ++lecturas.current;
+    setCargando(true);
     let fallo: string | null = null;
     try {
       const r = await window.api.clientes.listar();
@@ -59,6 +61,7 @@ export default function Fiado() {
     } catch { fallo = 'Error al cargar clientes.'; }
     // Si ya se pidió otra, es esa la que dice si la lista quedó al día.
     if (esta !== lecturas.current) return;
+    setCargando(false);
     setErrorLista(fallo);
     if (fallo === null) setSinReflejar('');
   }
@@ -113,7 +116,7 @@ export default function Fiado() {
   const conCredito = clientes.filter((c) => c.saldo_deudor > 0 || c.limite_credito > 0);
   const deudaTotal = clientes.reduce((s, c) => s + c.saldo_deudor, 0);
   // Sin ninguna lista a la vista no se sabe: un cero diría que nadie debe.
-  const sinLeer = errorLista !== null && conCredito.length === 0;
+  const sinLeer = conCredito.length === 0 && (cargando || errorLista !== null);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
@@ -189,7 +192,9 @@ export default function Fiado() {
 
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 flex-1 overflow-auto border-t border-ui-bdf bg-ui-sup">
-          {sinLeer ? null : conCredito.length === 0 ? (
+          {sinLeer ? (
+            cargando && <Vacio>Cargando…</Vacio>
+          ) : conCredito.length === 0 ? (
             <Vacio>Sin clientes con crédito habilitado.</Vacio>
           ) : (
             <table className="ui-grilla">

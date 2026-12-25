@@ -5,6 +5,7 @@ import { Aviso, BarraHerramientas, Caja, Campo, Etiqueta, TituloModulo, Vacio } 
 import { puedeAnular } from '../../shared/roles';
 import { sugerirMedioDevolucion } from '../../shared/calculos/pagos';
 import type { DevolucionConDetalle } from '../../shared/types/productos';
+import { useLista } from '../hooks/useLista';
 
 type Vista = 'lista' | 'detalle';
 
@@ -55,7 +56,9 @@ function avisoDeCaja(dev: DevolucionCreada): string {
 }
 
 export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element {
-  const [ventas, setVentas] = useState<VentaResumen[]>([]);
+  const {
+    lista: ventas, cargando: cargandoLista, sinLeer, aviso: avisoLista, cargar: leerVentas,
+  } = useLista<VentaResumen>(() => window.api.ventas.listar(undefined, undefined, idUsuario), 'Error al cargar ventas.');
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mensaje, setMensaje] = useState<string | null>(null);
@@ -70,21 +73,14 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
   // por la misma mercaderia.
   const [devueltoPorCodigo, setDevueltoPorCodigo] = useState<Record<string, number>>({});
   const [devueltoGs, setDevueltoGs] = useState(0);
+  // Si eso no se pudo leer. El detalle se ve igual, pero sin ofrecer devolver: la base
+  // frena lo repetido recién cuando ya se le dio la plata al cliente.
+  const [errorDevoluciones, setErrorDevoluciones] = useState<string | null>(null);
   const [exportando, setExportando] = useState(false);
 
-  async function cargarVentas() {
-    setCargando(true);
+  function cargarVentas() {
     setError(null);
-    try {
-      const r = await window.api.ventas.listar(undefined, undefined, idUsuario);
-      if (!r.ok) { setError(r.mensaje); return; }
-      setVentas(r.data);
-    } catch (err) {
-      setError('Error al cargar ventas.');
-      console.error(err);
-    } finally {
-      setCargando(false);
-    }
+    leerVentas();
   }
 
   useEffect(() => { cargarVentas(); }, []);
@@ -99,6 +95,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
     setDevolverCantidades({});
     setDevueltoPorCodigo({});
     setDevueltoGs(0);
+    setErrorDevoluciones(null);
     try {
       const [r, rd] = await Promise.all([
         window.api.ventas.detalle(idVenta),
@@ -111,7 +108,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
         const filas: FilaDevolucion[] = rd.data ?? [];
         setDevueltoPorCodigo(sumarDevuelto(filas));
         setDevueltoGs(filas.reduce((s, f) => s + Number(f?.total_devuelto ?? 0), 0));
-      }
+      } else setErrorDevoluciones(rd.mensaje);
       setVista('detalle');
     } catch (err) {
       setError('Error al obtener detalle.');
@@ -323,8 +320,9 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
                     <button
                       type="button"
                       onClick={() => devolver(detalle)}
-                      disabled={!quedaPorDevolver}
-                      title={quedaPorDevolver ? undefined : 'Ya se devolvió todo lo vendido en esta venta.'}
+                      disabled={!quedaPorDevolver || errorDevoluciones !== null}
+                      title={errorDevoluciones ? 'No se pudo leer lo que ya se devolvió.'
+                        : quedaPorDevolver ? undefined : 'Ya se devolvió todo lo vendido en esta venta.'}
                       className="ui-boton"
                     >
                       Nota de crédito
@@ -339,7 +337,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
           <button type="button" onClick={volverALista} className="ui-boton">← Volver al listado</button>
         </BarraHerramientas>
 
-        <div className={`grid shrink-0 gap-2 p-2 ${hayDevueltos ? 'grid-cols-6' : 'grid-cols-5'}`}>
+        <div className={`grid shrink-0 gap-2 p-2 ${hayDevueltos || errorDevoluciones ? 'grid-cols-6' : 'grid-cols-5'}`}>
           <Caja titulo="Fecha" cuerpoClassName="px-2 py-1.5">
             <div className="num text-[12.5px]">{new Date(v.fecha_hora).toLocaleString('es-PY')}</div>
           </Caja>
@@ -355,12 +353,18 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
           <Caja titulo="Vuelto" cuerpoClassName="px-2 py-1.5">
             <div className="num text-[12.5px]">{formatearGs(v.vuelto)}</div>
           </Caja>
-          {hayDevueltos && (
+          {(hayDevueltos || errorDevoluciones) && (
             <Caja titulo="Devuelto" cuerpoClassName="px-2 py-1.5">
-              <div className="num text-[15px] font-bold text-ui-pel">−{formatearGs(devueltoGs)}</div>
+              <div className="num text-[15px] font-bold text-ui-pel">
+                {errorDevoluciones ? '—' : `−${formatearGs(devueltoGs)}`}
+              </div>
             </Caja>
           )}
         </div>
+
+        {errorDevoluciones && (
+          <div className="shrink-0 px-2 pb-2"><Aviso tono="peligro">{errorDevoluciones}</Aviso></div>
+        )}
 
         {modoDevolucion && (
           <div className="px-2 pb-2">
@@ -461,7 +465,7 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
-      <TituloModulo derecha={<span className="num">{ventas.length} ventas</span>}>
+      <TituloModulo derecha={<span className="num">{sinLeer ? '—' : ventas.length} ventas</span>}>
         Historial de ventas
       </TituloModulo>
 
@@ -482,11 +486,12 @@ export default function HistorialVentas({ idUsuario, rol }: Props): JSX.Element 
 
       {error && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{error}</Aviso></div>}
       {mensaje && <div className="shrink-0 px-2 pt-2"><Aviso tono="ok">{mensaje}</Aviso></div>}
+      {avisoLista && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{avisoLista}</Aviso></div>}
 
       <div className="min-h-0 flex-1 overflow-auto border-t border-ui-bdf bg-ui-sup">
-        {cargando ? (
+        {cargando || cargandoLista ? (
           <Vacio>Cargando ventas…</Vacio>
-        ) : ventas.length === 0 ? (
+        ) : sinLeer ? null : ventas.length === 0 ? (
           <Vacio>No hay ventas registradas.</Vacio>
         ) : (
           <table className="ui-grilla">

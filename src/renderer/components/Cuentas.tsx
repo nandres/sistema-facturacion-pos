@@ -2,32 +2,30 @@ import { useEffect, useState, type JSX } from 'react';
 import type { Cuenta } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Campo, Etiqueta, Modal, Pestanas, TituloModulo, Vacio } from '../ui';
+import { useLista } from '../hooks/useLista';
 import { useUnaALaVez } from '../hooks/useUnaALaVez';
 
 type Pestana = 'pagar' | 'recibir';
 
 export default function Cuentas(): JSX.Element {
   const [pestana, setPestana] = useState<Pestana>('pagar');
-  const [cuentas, setCuentas] = useState<Cuenta[]>([]);
-  const [cargando, setCargando] = useState(true);
+  const {
+    lista: cuentas, cargando, sinLeer, aviso: avisoLista, cargar: leerCuentas, vaciar,
+  } = useLista<Cuenta>(() => window.api.cuentas.listar(pestana), 'Error al cargar cuentas.');
   const [error, setError] = useState<string | null>(null);
   const [mensaje, setMensaje] = useState<string | null>(null);
   const [modalCrear, setModalCrear] = useState(false);
   const [form, setForm] = useState({ nombreEntidad: '', monto: '', concepto: '', vencimiento: '' });
   const { enCurso, unaALaVez } = useUnaALaVez();
 
-  async function cargar() {
-    setCargando(true);
+  function cargar() {
     setError(null);
-    try {
-      const r = await window.api.cuentas.listar(pestana);
-      if (!r.ok) { setError(r.mensaje); return; }
-      setCuentas(r.data);
-    } catch { setError('Error al cargar cuentas.'); }
-    finally { setCargando(false); }
+    leerCuentas();
   }
 
-  useEffect(() => { cargar(); }, [pestana]);
+  // Las de la otra solapa no pueden quedar si falla: con lo que hay que pagar bajo «A
+  // cobrar», «Cobrar» marcaría otra cuenta, la que tuviera ese número de ese lado.
+  useEffect(() => { vaciar(); cargar(); }, [pestana]);
 
   async function crearCuenta() {
     const monto = parseInt(form.monto) || 0;
@@ -67,7 +65,7 @@ export default function Cuentas(): JSX.Element {
         derecha={
           <>
             <span>Pendiente</span>
-            <span className="num">{formatearGs(totalPendiente)}</span>
+            <span className="num">{sinLeer ? '—' : formatearGs(totalPendiente)}</span>
           </>
         }
       >
@@ -101,11 +99,12 @@ export default function Cuentas(): JSX.Element {
 
       {error && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{error}</Aviso></div>}
       {mensaje && <div className="shrink-0 px-2 pt-2"><Aviso tono="ok">{mensaje}</Aviso></div>}
+      {avisoLista && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{avisoLista}</Aviso></div>}
 
       <div className="min-h-0 flex-1 overflow-auto bg-ui-sup">
         {cargando ? (
           <Vacio>Cargando…</Vacio>
-        ) : cuentas.length === 0 ? (
+        ) : sinLeer ? null : cuentas.length === 0 ? (
           <Vacio>No hay cuentas {esPagar ? 'a pagar' : 'a cobrar'}.</Vacio>
         ) : (
           <table className="ui-grilla">
