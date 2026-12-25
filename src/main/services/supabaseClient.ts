@@ -156,6 +156,20 @@ export async function iniciarSesion(nombre: string, password: string): Promise<S
 }
 
 /**
+ * Renueva la sesión del cajero en el momento. Devuelve si quedó una que sirva.
+ *
+ * Si no pudo renovarla --durante un corte, por ejemplo--, la librería se guarda ese
+ * error y contesta con él por un minuto, sin volver a preguntar. Mientras tanto
+ * los pedidos salen con la clave pública. Hay que borrárselo para que pregunte.
+ */
+export async function renovarSesion(): Promise<boolean> {
+  if (!clienteSesion) return false;
+  clienteSesion.auth['lastRefreshFailure'] = null;
+  const { data } = await clienteSesion.auth.refreshSession();
+  return data.session !== null;
+}
+
+/**
  * Cierra la sesión de esta caja y vuelve a operar con service_role.
  *
  * `scope: 'local'` porque el valor por defecto cierra todas las sesiones del

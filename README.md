@@ -66,11 +66,28 @@ por producto, así que el margen sale del dato real y no de un porcentaje fijo.*
 ### En un comercio
 
 **Para actualizar a 1.2.0**, primero hacé una copia de respaldo y verificá
-las migraciones del comercio. Desde la versión 1.1.0 se agregaron cinco,
-desde `20261221000001_permisos_de_sesion.sql` hasta
-`20261224000001_devoluciones_en_el_arqueo.sql`. Aplicá las que falten en
-orden antes de instalar. Cerrá el turno, verificá que se hayan enviado
-las ventas pendientes y probá la actualización en una caja de ensayo.
+las migraciones del comercio. Desde la versión 1.1.0 se agregaron cinco, que
+no van en el orden de su número:
+
+1. Con las cajas todavía en 1.1.0, que pueden seguir vendiendo:
+   `20261222000001_venta_offline_completa.sql`,
+   `20261223000001_arqueo_descuenta_vuelto.sql` y
+   `20261224000001_devoluciones_en_el_arqueo.sql`.
+2. Enseguida, la versión nueva. Cerrá el turno y probá la actualización en una
+   caja de ensayo antes de pasar a las demás.
+3. Con todas las cajas en 1.2.0 y el local cerrado:
+   `20261221000001_permisos_de_sesion.sql` y
+   `20261221000002_auth_columnas_token.sql`. La segunda enciende el ingreso
+   nuevo en las cajas que tengan cargada la clave pública.
+
+Aplicalas de a una desde el SQL Editor de Supabase. `supabase db push` va por
+número: encendería el ingreso nuevo antes de instalar.
+
+Las ventas que una caja 1.1.0 tenga «sin sincronizar» no salen con esa versión:
+entran solas, con su fecha, al abrir la nueva. Las fiadas no, porque la 1.1.0 no
+guardaba a quién se le fió: la caja las muestra aparte para volver a cargarlas.
+Antes de actualizar, verificá que nadie haya cargado ninguna a mano, porque
+quedaría dos veces.
 
 En la caja de ensayo comprobá el lector, el ticket, el vuelto, la anulación,
 una devolución y la sincronización de una venta sin conexión.
@@ -206,6 +223,6 @@ En uso. Verificaciones en verde: `typecheck`, `lint`, `test` (503 pruebas en la 
 `build`, con 0 errores y 0 warnings.
 
 > **Antes de desplegar:** revisar que las migraciones de `supabase/migrations/`
-> estén todas aplicadas contra la base del comercio. El sistema no las aplica
-> solo, y una función que el código llama y la base no tiene falla recién en el
-> mostrador.
+> estén aplicadas contra la base del comercio, en el orden que dice
+> [En un comercio](#en-un-comercio). El sistema no las aplica solo, y una función
+> que el código llama y la base no tiene falla recién en el mostrador.
