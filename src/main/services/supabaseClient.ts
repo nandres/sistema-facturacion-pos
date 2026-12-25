@@ -33,6 +33,11 @@ import { obtenerConexion } from './configService';
 let clienteServicio: SupabaseClient | null = null;
 let clienteSesion: SupabaseClient | null = null;
 
+// Con el servicio de ingreso caído y la base andando, alcanza con el intento que la
+// librería hace por minuto: dura unos 25 segundos, y lo que se escanea lo espera.
+const PAUSA_SIN_INGRESO = 5 * 60 * 1000;
+let insistirDesde = 0;
+
 /** Cómo se está hablando con la base ahora mismo. Para diagnóstico y logs. */
 export type ModoAcceso = 'sesion' | 'service_role';
 
@@ -125,7 +130,10 @@ export async function iniciarSesion(nombre: string, password: string): Promise<S
     return null;
   }
 
-  const cliente = createClient(url(), anonKey, opcionesComunes);
+  const cliente: SupabaseClient = createClient(url(), anonKey, {
+    ...opcionesComunes,
+    global: { fetch: (...pedido) => pedirConSesion(cliente, ...pedido) },
+  });
   const { data, error } = await cliente.auth.signInWithPassword({
     email: emailDeUsuario(nombre),
     password,
@@ -156,17 +164,38 @@ export async function iniciarSesion(nombre: string, password: string): Promise<S
 }
 
 /**
- * Renueva la sesión del cajero en el momento. Devuelve si quedó una que sirva.
+ * Por acá salen todos los pedidos de una sesión. Si la base contesta que no la
+ * acepta (401), la renueva y manda el pedido otra vez, una sola. Pasa al volver
+ * internet, si venció durante el corte.
+ *
+ * Vale también para los que escriben: con 401 la base no llegó a hacer nada.
+ */
+async function pedirConSesion(cliente: SupabaseClient, ...[direccion, pedido]: Parameters<typeof fetch>) {
+  const respuesta = await fetch(direccion, pedido);
+  // Los del servicio de ingreso no: renovar es uno de ellos.
+  if (respuesta.status !== 401 || !String(direccion).includes('/rest/v1/')) return respuesta;
+
+  const headers = new globalThis.Headers(pedido?.headers);
+  const token = await renovarSesion(cliente, headers.get('Authorization')?.replace('Bearer ', ''));
+  if (!token) return respuesta;
+  headers.set('Authorization', `Bearer ${token}`);
+  return fetch(direccion, { ...pedido, headers });
+}
+
+/**
+ * El token de una sesión que sirva en lugar del `rechazado`, si se pudo renovar.
  *
  * Si no pudo renovarla --durante un corte, por ejemplo--, la librería se guarda ese
  * error y contesta con él por un minuto, sin volver a preguntar. Mientras tanto
  * los pedidos salen con la clave pública. Hay que borrárselo para que pregunte.
  */
-export async function renovarSesion(): Promise<boolean> {
-  if (!clienteSesion) return false;
-  clienteSesion.auth['lastRefreshFailure'] = null;
-  const { data } = await clienteSesion.auth.refreshSession();
-  return data.session !== null;
+async function renovarSesion({ auth }: SupabaseClient, rechazado?: string): Promise<string | undefined> {
+  if (Date.now() >= insistirDesde) auth['lastRefreshFailure'] = null;
+  let { data: { session }, error } = await auth.getSession();
+  // Con el reloj de la PC atrasado, para la caja la sesión rechazada todavía vale.
+  if (session?.access_token === rechazado) ({ data: { session }, error } = await auth.refreshSession());
+  if ((error?.status ?? 0) >= 500) insistirDesde = Date.now() + PAUSA_SIN_INGRESO;
+  return session?.access_token;
 }
 
 /**

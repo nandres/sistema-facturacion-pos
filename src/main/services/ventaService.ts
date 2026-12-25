@@ -1,5 +1,5 @@
 import { obtenerClienteSupabase } from './baseService';
-import { modoAcceso, renovarSesion } from './supabaseClient';
+import { modoAcceso } from './supabaseClient';
 import { SIN_RESPUESTA } from '../../shared/types/api';
 import type {
   TipoPago,
@@ -65,18 +65,13 @@ export async function registrarVenta(input: VentaInput, corte?: AbortSignal): Pr
     // La excepción son las ventas de la cola, que traen `fecha_hora`: las pudo
     // cobrar otro cajero antes de que volviera la red. Ahí la base respeta el
     // del payload y anota en `enviada_por` el del token.
-    const pedir = () => {
-      const pedido = supabase.rpc('registrar_venta_sesion', { p_venta: input });
-      return corte ? pedido.abortSignal(corte) : pedido;
-    };
-    let { data, error, status } = await pedir();
+    const pedido = supabase.rpc('registrar_venta_sesion', { p_venta: input });
+    const { data, error, status } = await (corte ? pedido.abortSignal(corte) : pedido);
 
-    // Con 401 la base ni miró la venta: llegó sin una sesión que valga. Pasa al volver
-    // internet, si venció durante el corte.
+    // Con 401 la base ni miró la venta: la sesión no vale y no se pudo renovar. Para la
+    // caja es como no tener internet: la guarda, y sale cuando haya sesión.
     if (status === 401 && modoAcceso() === 'sesion') {
-      if (await renovarSesion()) ({ data, error, status } = await pedir());
-      // Para la caja es como no tener internet: la guarda, y sale cuando haya sesión.
-      if (status === 401) throw new VentaError(SIN_RESPUESTA, 'La sesión venció y no se pudo renovar.', error?.message ?? '');
+      throw new VentaError(SIN_RESPUESTA, 'La sesión venció y no se pudo renovar.', error?.message ?? '');
     }
 
     if (error) {
