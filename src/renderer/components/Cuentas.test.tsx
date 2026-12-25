@@ -12,7 +12,7 @@
  */
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, cleanup, screen, act } from '@testing-library/react';
+import { render, cleanup, screen, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Cuentas from './Cuentas';
 import type { Cuenta } from '../../shared/types/ventas';
@@ -200,5 +200,32 @@ describe('Cuentas — al cambiar de solapa', () => {
     expect(await screen.findByText('Cuenta pagada.')).toBeInTheDocument();
     expect(screen.getByText('Despensa Luz')).toBeInTheDocument();
     expect(screen.queryByText('Distribuidora Sur')).not.toBeInTheDocument();
+  });
+});
+
+describe('Cuentas — el vencimiento', () => {
+  // La base guarda el día sin hora. Leído en hora universal caía a las 21:00 del
+  // anterior: se veía un día antes, y desde esa noche ya figuraba vencida.
+  const verLaQueVence = async (fecha_vencimiento: string) => {
+    listar.mockImplementation(() => ok([{ ...aDistribuidora, fecha_vencimiento }]));
+    render(<Cuentas />);
+    return within((await screen.findByText('Distribuidora Sur')).closest('tr')!);
+  };
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('se ve el mismo día que se cargó', async () => {
+    const fila = await verLaQueVence('2026-12-31');
+    expect(fila.getByText('31/12/2026')).toBeInTheDocument();
+  });
+
+  it.each([
+    { cuando: 'la noche anterior', ahora: '2026-12-31T01:00:00Z', dice: 'pendiente' }, // 30/12, 22:00
+    { cuando: 'el mismo día, hasta el último minuto', ahora: '2027-01-01T02:59:00Z', dice: 'pendiente' }, // 31/12, 23:59
+    { cuando: 'desde el día siguiente', ahora: '2027-01-01T03:00:00Z', dice: 'vencida' }, // 1/1, 00:00
+  ])('$cuando figura «$dice»', async ({ ahora, dice }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(ahora) });
+    const fila = await verLaQueVence('2026-12-31');
+    expect(fila.getByText(dice)).toBeInTheDocument();
   });
 });

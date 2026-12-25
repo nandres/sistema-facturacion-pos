@@ -1,5 +1,6 @@
 import { useEffect, useState, type JSX } from 'react';
 import type { Cuenta } from '../../shared/types/ventas';
+import { diaLocal, formatearDia } from '../../shared/formato/fecha';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Campo, Etiqueta, Modal, Pestanas, TituloModulo, Vacio } from '../ui';
 import { useLista } from '../hooks/useLista';
@@ -57,6 +58,7 @@ export default function Cuentas(): JSX.Element {
   }
 
   const esPagar = pestana === 'pagar';
+  const hoy = diaLocal();
   const totalPendiente = cuentas.filter((c) => c.estado === 'pendiente').reduce((s, c) => s + c.saldo, 0);
 
   return (
@@ -121,7 +123,8 @@ export default function Cuentas(): JSX.Element {
             </thead>
             <tbody>
               {cuentas.map((c) => {
-                const vencida = c.estado === 'pendiente' && c.fecha_vencimiento && new Date(c.fecha_vencimiento) < new Date();
+                // El día que vence todavía se puede pagar: vencida está desde el siguiente.
+                const vencida = c.estado === 'pendiente' && !!c.fecha_vencimiento && c.fecha_vencimiento < hoy;
                 return (
                   <tr key={c.id_cuenta}>
                     <td className="font-medium">{c.proveedor ?? c.cliente ?? '—'}</td>
@@ -129,7 +132,7 @@ export default function Cuentas(): JSX.Element {
                     <td className="num text-right font-bold">{formatearGs(c.saldo)}</td>
                     <td className="text-ui-txs">{c.concepto || '—'}</td>
                     <td className={`num ${vencida ? 'font-bold text-ui-pel' : ''}`}>
-                      {c.fecha_vencimiento ? new Date(c.fecha_vencimiento).toLocaleDateString('es-PY') : '—'}
+                      {c.fecha_vencimiento ? formatearDia(c.fecha_vencimiento) : '—'}
                     </td>
                     <td className="text-center">
                       <Etiqueta tono={c.estado === 'pendiente' ? (vencida ? 'peligro' : 'alerta') : 'ok'}>
