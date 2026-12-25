@@ -8,6 +8,8 @@
  * «Eliminar» pide confirmar, y mientras tanto cualquier Enter de la pantalla
  * contaba como confirmación. Si no se confirmaba y se seguía con otra cosa, el
  * Enter con el que se cobraba una deuda daba de baja al primero.
+ *
+ * Y si la lista no se podía leer, la pantalla decía que nadie debía nada.
  */
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -24,8 +26,8 @@ const cliente = (id_cliente: number, nombre: string): ClienteFiado => ({
 });
 
 const eliminar = vi.fn((_id: number) => ok(null));
-const listar = vi.fn(() => ok([cliente(1, 'Almacén Itá'), cliente(2, 'Despensa Luz')]));
-const cobrar = vi.fn((_id: number, _monto: number) => ok(null));
+const listar = vi.fn<typeof window.api.clientes.listar>();
+const cobrar = vi.fn<typeof window.api.clientes.registrarAmortizacion>(() => ok(null));
 const crear = vi.fn(() => ok({ id_cliente: 3, nombre: 'Nuevo' }));
 
 beforeEach(async () => {
@@ -122,5 +124,119 @@ describe('Cuenta corriente — dar de baja a un cliente', () => {
     await usuario.keyboard('{Escape}');
     expect(enLaFilaDe('Almacén Itá', 'Eliminar')).toBeInTheDocument();
     expect(eliminar).not.toHaveBeenCalled();
+  });
+});
+
+// Sin internet la lectura tarda siete segundos en fallar, y el aviso de que el
+// cobro entró dura tres. Con la deuda vieja en la lista y un error solo al lado,
+// parece que no entró: se lo cobran otra vez.
+describe('Cuenta corriente — cuando la lista no se puede leer', () => {
+  const ERROR = 'Error al listar clientes: TypeError: fetch failed';
+  const SIGUE_LA_DE_ANTES = `No se pudo actualizar la lista: sigue con los datos de antes. ${ERROR}`;
+  const fallo = { ok: false as const, codigo: 'UNKNOWN', mensaje: ERROR };
+
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const pasar = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const alguien = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  type Usuario = ReturnType<typeof alguien>;
+
+  async function cobrarle(usuario: Usuario, nombre: string, monto: string) {
+    await usuario.click(enLaFilaDe(nombre, 'Cobrar'));
+    await usuario.type(screen.getByLabelText('Monto a cobrar (Gs.)'), `${monto}{Enter}`);
+  }
+
+  it.each([
+    { que: 'vuelve con un error', responde: () => Promise.resolve(fallo), dice: ERROR },
+    { que: 'no vuelve', responde: () => Promise.reject(new Error('sin respuesta')), dice: 'Error al cargar clientes.' },
+  ])('al entrar, si $que, lo muestra y no dice que nadie debe', async ({ responde, dice }) => {
+    cleanup();
+    listar.mockImplementation(responde);
+    render(<Fiado />);
+
+    expect(await screen.findByText(dice)).toHaveClass('text-ui-pel');
+    expect(screen.queryByText('Sin clientes con crédito habilitado.')).not.toBeInTheDocument();
+    expect(screen.getByText('Deuda total').nextElementSibling).toHaveTextContent('—');
+    expect(screen.getByText('clientes con crédito habilitado.')).toHaveTextContent('— clientes con crédito habilitado.');
+    // Y no se va solo, como los demás avisos: atrás no hay nada leído.
+    await pasar(10000);
+    expect(screen.getByText(dice)).toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      que: 'cobrar', aviso: 'Pago de 5.000 registrado',
+      hacer: (usuario: Usuario) => cobrarle(usuario, 'Almacén Itá', '5000'),
+    },
+    {
+      que: 'dar de alta', aviso: 'Cliente creado',
+      hacer: async (usuario: Usuario) => {
+        await usuario.click(screen.getByRole('button', { name: 'Nuevo cliente' }));
+        await usuario.type(screen.getByLabelText('Nombre *'), 'Nuevo');
+        await usuario.click(screen.getByRole('button', { name: 'Guardar cliente' }));
+      },
+    },
+    {
+      que: 'dar de baja', aviso: 'Cliente "Almacén Itá" eliminado',
+      hacer: async (usuario: Usuario) => {
+        await usuario.click(enLaFilaDe('Almacén Itá', 'Eliminar'));
+        await usuario.click(enLaFilaDe('Almacén Itá', '¿Confirmar?'));
+      },
+    },
+  ])('después de $que quedan la lista y el aviso de que salió bien', async ({ aviso, hacer }) => {
+    let fallar = () => {};
+    listar.mockImplementation(() => new Promise((listo) => { fallar = () => listo(fallo); }));
+    await hacer(alguien());
+    await pasar(5000);
+    expect(screen.getByText(aviso)).toHaveClass('text-ui-ok');
+
+    await act(async () => { fallar(); });
+    expect(screen.getByText(SIGUE_LA_DE_ANTES)).toHaveClass('text-ui-pel');
+    expect(screen.getByText(aviso)).toHaveClass('text-ui-ok');
+    expect(screen.getByText('Almacén Itá', { selector: 'td' })).toBeInTheDocument();
+    expect(screen.getByText('Despensa Luz', { selector: 'td' })).toBeInTheDocument();
+    expect(screen.getByText('Deuda total').nextElementSibling).toHaveTextContent('200.000');
+  });
+
+  it('el aviso de un cobro no queda al lado del siguiente, si ese no entró', async () => {
+    const usuario = alguien();
+    listar.mockImplementation(() => Promise.resolve(fallo));
+    await cobrarle(usuario, 'Almacén Itá', '5000');
+    expect(await screen.findByText(SIGUE_LA_DE_ANTES)).toBeInTheDocument();
+
+    cobrar.mockImplementationOnce(() => Promise.resolve({ ...fallo, mensaje: 'Error al registrar amortización' }));
+    await cobrarle(usuario, 'Despensa Luz', '7000');
+    expect(await screen.findByText('Error al registrar amortización')).toHaveClass('text-ui-pel');
+    await pasar(5000);
+    expect(screen.queryByText('Pago de 5.000 registrado')).not.toBeInTheDocument();
+    expect(screen.queryByText('Error al registrar amortización')).not.toBeInTheDocument();
+    expect(screen.getByText(SIGUE_LA_DE_ANTES)).toBeInTheDocument();
+  });
+
+  it('cuando la lista vuelve, el error se va y el aviso dura lo de siempre', async () => {
+    const usuario = alguien();
+    listar.mockImplementationOnce(() => Promise.resolve(fallo));
+    await cobrarle(usuario, 'Almacén Itá', '5000');
+    expect(await screen.findByText(SIGUE_LA_DE_ANTES)).toBeInTheDocument();
+
+    await cobrarle(usuario, 'Despensa Luz', '7000');
+    expect(await screen.findByText('Pago de 7.000 registrado')).toBeInTheDocument();
+    expect(screen.queryByText(SIGUE_LA_DE_ANTES)).not.toBeInTheDocument();
+    await pasar(3000);
+    expect(screen.queryByText('Pago de 7.000 registrado')).not.toBeInTheDocument();
+  });
+
+  it('una lectura vieja que falla tarde no dice que la lista nueva es la de antes', async () => {
+    const usuario = alguien();
+    let fallarLaVieja = () => {};
+    listar.mockImplementationOnce(() => new Promise((listo) => { fallarLaVieja = () => listo(fallo); }));
+    await cobrarle(usuario, 'Almacén Itá', '5000');
+    await cobrarle(usuario, 'Despensa Luz', '7000');
+    await pasar(5000);
+
+    await act(async () => { fallarLaVieja(); });
+    expect(listar).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(SIGUE_LA_DE_ANTES)).not.toBeInTheDocument();
   });
 });

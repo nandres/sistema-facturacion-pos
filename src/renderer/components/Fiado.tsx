@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { ClienteFiado } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Caja, Campo, Fila, TituloModulo, Vacio } from '../ui';
@@ -10,6 +10,11 @@ export default function Fiado() {
   const [montoPago, setMontoPago] = useState('');
   const [mensaje, setMensaje] = useState('');
   const [tipoMensaje, setTipoMensaje] = useState<'ok' | 'error'>('ok');
+  const [errorLista, setErrorLista] = useState<string | null>(null);
+  // Lo último que salió bien, mientras la lista no lo muestre. Con la deuda vieja
+  // a la vista y sin este aviso parece que el cobro no entró, y se cobra de nuevo.
+  const [sinReflejar, setSinReflejar] = useState('');
+  const lecturas = useRef(0);
   const [showNuevo, setShowNuevo] = useState(false);
   const [nuevoNombre, setNuevoNombre] = useState('');
   const [nuevoRuc, setNuevoRuc] = useState('');
@@ -41,17 +46,27 @@ export default function Fiado() {
   }, [showNuevo, confirmarEliminar]);
 
   async function cargar() {
-    const r = await window.api.clientes.listar();
-    if (!r.ok) return;
-    setClientes(r.data);
-    // El que está elegido ahora, con su deuda nueva. No el que se acaba de
-    // cobrar: si ya pasaron al siguiente, el cobro iría al cliente equivocado.
-    setSelCliente((sel) => r.data.find((c) => c.id_cliente === sel?.id_cliente) ?? null);
+    const esta = ++lecturas.current;
+    let fallo: string | null = null;
+    try {
+      const r = await window.api.clientes.listar();
+      if (r.ok) {
+        setClientes(r.data);
+        // El que está elegido ahora, con su deuda nueva. No el que se acaba de
+        // cobrar: si ya pasaron al siguiente, el cobro iría al cliente equivocado.
+        setSelCliente((sel) => r.data.find((c) => c.id_cliente === sel?.id_cliente) ?? null);
+      } else fallo = r.mensaje;
+    } catch { fallo = 'Error al cargar clientes.'; }
+    // Si ya se pidió otra, es esa la que dice si la lista quedó al día.
+    if (esta !== lecturas.current) return;
+    setErrorLista(fallo);
+    if (fallo === null) setSinReflejar('');
   }
 
   function msg(texto: string, tipo: 'ok' | 'error') {
     setMensaje(texto);
     setTipoMensaje(tipo);
+    setSinReflejar(tipo === 'ok' ? texto : '');
     setTimeout(() => setMensaje(''), 3000);
   }
 
@@ -97,6 +112,8 @@ export default function Fiado() {
 
   const conCredito = clientes.filter((c) => c.saldo_deudor > 0 || c.limite_credito > 0);
   const deudaTotal = clientes.reduce((s, c) => s + c.saldo_deudor, 0);
+  // Sin ninguna lista a la vista no se sabe: un cero diría que nadie debe.
+  const sinLeer = errorLista !== null && conCredito.length === 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
@@ -104,7 +121,7 @@ export default function Fiado() {
         derecha={
           <>
             <span>Deuda total</span>
-            <span className="num text-[15px] font-bold">{formatearGs(deudaTotal)}</span>
+            <span className="num text-[15px] font-bold">{sinLeer ? '—' : formatearGs(deudaTotal)}</span>
           </>
         }
       >
@@ -119,13 +136,21 @@ export default function Fiado() {
         }
       >
         <span className="text-[11px] text-ui-txs">
-          <b className="num">{conCredito.length}</b> clientes con crédito habilitado.
+          <b className="num">{sinLeer ? '—' : conCredito.length}</b> clientes con crédito habilitado.
         </span>
       </BarraHerramientas>
 
-      {mensaje && (
+      {(mensaje || sinReflejar) && (
         <div className="shrink-0 px-2 pt-2">
-          <Aviso tono={tipoMensaje === 'ok' ? 'ok' : 'peligro'}>{mensaje}</Aviso>
+          <Aviso tono={tipoMensaje === 'ok' ? 'ok' : 'peligro'}>{mensaje || sinReflejar}</Aviso>
+        </div>
+      )}
+
+      {errorLista && (
+        <div className="shrink-0 px-2 pt-2">
+          <Aviso tono="peligro">
+            {!sinLeer && 'No se pudo actualizar la lista: sigue con los datos de antes. '}{errorLista}
+          </Aviso>
         </div>
       )}
 
@@ -164,7 +189,7 @@ export default function Fiado() {
 
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 flex-1 overflow-auto border-t border-ui-bdf bg-ui-sup">
-          {conCredito.length === 0 ? (
+          {sinLeer ? null : conCredito.length === 0 ? (
             <Vacio>Sin clientes con crédito habilitado.</Vacio>
           ) : (
             <table className="ui-grilla">

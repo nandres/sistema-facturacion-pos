@@ -16,6 +16,9 @@ interface Props {
 export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Element {
   const [arqueo, setArqueo] = useState<Arqueo | null>(null);
   const [movimientos, setMovimientos] = useState<MovimientoCaja[]>([]);
+  // Si no se pudieron leer va esto en su lugar: ni «sin movimientos» ni los de
+  // antes, a los que les faltaría el que se acaba de cargar.
+  const [errorMovimientos, setErrorMovimientos] = useState<string | null>(null);
   // Los totales los calcula la base, con la misma función que usa el cierre. Es
   // null si no se pudieron obtener: ahí no se muestra ningún número, porque uno
   // a medias se lee como plata que falta.
@@ -48,9 +51,13 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
         window.api.caja.resumenTurno(r.data.id_arqueo),
       ]);
       if (rm.ok) setMovimientos(rm.data);
+      setErrorMovimientos(rm.ok ? null : rm.mensaje);
       setResumen(rr.ok ? rr.data : null);
       if (!rr.ok) setError(rr.mensaje);
-    } catch { setError('Error al cargar estado de caja.'); }
+    } catch {
+      setError('Error al cargar estado de caja.');
+      setErrorMovimientos('Error al cargar movimientos.');
+    }
     finally { setCargando(false); }
   }
 
@@ -163,7 +170,9 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
               </Caja>
 
               <Caja titulo="Movimientos del turno" cuerpoClassName="p-0">
-                {movimientos.length === 0 ? (
+                {errorMovimientos ? (
+                  <div className="p-2"><Aviso tono="peligro">{errorMovimientos}</Aviso></div>
+                ) : movimientos.length === 0 ? (
                   <Vacio>Sin movimientos registrados en este turno.</Vacio>
                 ) : (
                   <table className="ui-grilla">
