@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { anioAMedioEscribir, diaLocal, limitesDelPeriodo } from './fecha';
+import { anioAMedioEscribir, diaLocal, formatearDia, limitesDelPeriodo } from './fecha';
 
 // Las pruebas corren con la zona de Paraguay, tres horas detrás de la hora
 // universal (ver vitest.config.ts).
@@ -14,6 +14,14 @@ describe('diaLocal', () => {
 
   it('completa con ceros el mes y el día', () => {
     expect(diaLocal(new Date('2027-01-05T15:00:00Z'))).toBe('2027-01-05');
+  });
+});
+
+describe('formatearDia', () => {
+  it('es el mismo día que se guardó, y no el anterior', () => {
+    expect(formatearDia('2026-12-31')).toBe('31/12/2026');
+    expect(formatearDia('2027-01-01')).toBe('1/1/2027');
+    expect(formatearDia('2028-02-29')).toBe('29/2/2028');
   });
 });
 

@@ -8,6 +8,16 @@ export function diaLocal(fecha: Date = new Date()): string {
 }
 
 /**
+ * Un día guardado sin hora ('AAAA-MM-DD'), como se escribe acá: 31/12/2026.
+ *
+ * `new Date('2026-12-31')` sería la medianoche en hora universal, que en
+ * Paraguay todavía es el 30.
+ */
+export function formatearDia(dia: string): string {
+  return new Date(`${dia}T00:00:00`).toLocaleDateString('es-PY');
+}
+
+/**
  * Los instantes que abarca un período de días enteros, los dos incluidos: desde
  * que empieza `desde` hasta antes de que empiece el día siguiente a `hasta`.
  *
