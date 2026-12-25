@@ -48,7 +48,7 @@ export class VentaError extends Error {
   }
 }
 
-export async function registrarVenta(input: VentaInput): Promise<VentaConLineas> {
+export async function registrarVenta(input: VentaInput, corte?: AbortSignal): Promise<VentaConLineas> {
   try {
     const supabase = obtenerClienteSupabase();
     // `_sesion` en vez de la RPC cruda: cuando el cajero entró por Supabase
@@ -63,7 +63,8 @@ export async function registrarVenta(input: VentaInput): Promise<VentaConLineas>
     // La excepción son las ventas de la cola, que traen `fecha_hora`: las pudo
     // cobrar otro cajero antes de que volviera la red. Ahí la base respeta el
     // del payload y anota en `enviada_por` el del token.
-    const { data, error } = await supabase.rpc('registrar_venta_sesion', { p_venta: input });
+    const pedido = supabase.rpc('registrar_venta_sesion', { p_venta: input });
+    const { data, error } = await (corte ? pedido.abortSignal(corte) : pedido);
 
     if (error) {
       const codigo = error.code ?? 'UNKNOWN';

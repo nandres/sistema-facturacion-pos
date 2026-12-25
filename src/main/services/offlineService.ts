@@ -2,6 +2,8 @@ import Store from 'electron-store';
 import { obtenerClienteSupabase } from './supabaseClient';
 import { obtenerConexion } from './configService';
 import { FILAS_POR_CONSULTA, leerTodas } from './ventaHistorialService';
+import { VentaError } from './ventaService';
+import { SIN_RESPUESTA } from '../../shared/types/api';
 import type { Categoria, Producto } from '../../shared/types/productos';
 import type { VentaInput, VentaConLineas, VentaPendiente, VentaFallida } from '../../shared/types/ventas';
 
@@ -37,6 +39,10 @@ const store = new Store<CacheData>({
 
 const TIMEOUT_CONEXION = 5000;
 const TIMEOUT_SIN_CONEXION = 1000;
+// Una venta espera más que una lectura: si se corta de más, el cliente se va sin
+// ticket.
+const TIMEOUT_VENTA = 10000;
+const TIMEOUT_VENTA_SIN_CONEXION = 3000;
 const MAX_INTENTOS = 5;
 
 // Cada cuanto se refresca el catalogo local. El cache es el respaldo para
@@ -65,23 +71,31 @@ export async function verificarConexion(): Promise<boolean> {
 }
 
 /**
+ * Lo que conteste `pedir`, hasta que se dispare el corte.
+ *
+ * `pedir` lo recibe para soltar el pedido, pero no se depende de eso: con la
+ * sesión vencida, la librería la renueva antes de mandarlo y ahí no lo mira.
+ */
+function hastaElCorte<T>(corte: AbortController, pedir: (corte: AbortSignal) => Promise<T>): Promise<T> {
+  const cortado = new Promise<never>((_listo, fallar) => {
+    corte.signal.addEventListener('abort', () => fallar(new Error('La base de datos no contesta.')));
+  });
+  return Promise.race([pedir(corte.signal), cortado]);
+}
+
+/**
  * Lee de la base y, si no contesta, usa lo guardado. Si no hay nada guardado,
  * el error sale igual: «no se pudo leer» no es lo mismo que «no hay».
  *
  * Tiene un límite: con la red en pie pero sin internet, una consulta puede no
- * contestar nunca. Si ya se sabía que no hay conexión, es más corto. `leer`
- * recibe el corte para soltar la consulta, pero no se depende de eso: con la
- * sesión vencida, la librería la renueva antes de consultar y ahí no lo mira.
+ * contestar nunca. Si ya se sabía que no hay conexión, es más corto.
  */
 export async function conRespaldo<T>(leer: (corte: AbortSignal) => Promise<T>, guardado: () => T | null): Promise<T> {
   const corte = new AbortController();
-  const vencimiento = new Promise<never>((_listo, fallar) => {
-    corte.signal.addEventListener('abort', () => fallar(new Error('La base de datos no contesta.')));
-  });
   const reloj = setTimeout(nadieContesta, hayConexion ? TIMEOUT_CONEXION : TIMEOUT_SIN_CONEXION);
   esperando.add(corte);
   try {
-    return await Promise.race([leer(corte.signal), vencimiento]);
+    return await hastaElCorte(corte, leer);
   } catch (err) {
     const copia = guardado();
     if (copia === null) throw err;
@@ -90,6 +104,30 @@ export async function conRespaldo<T>(leer: (corte: AbortSignal) => Promise<T>, g
   } finally {
     clearTimeout(reloj);
     esperando.delete(corte);
+  }
+}
+
+/**
+ * Registra una venta sin esperar para siempre: si nadie contesta a tiempo, falla
+ * con `SIN_RESPUESTA`. Puede haber entrado igual; volver a mandarla no la repite
+ * porque lleva la referencia con la que la base la reconoce.
+ *
+ * No se corta junto con las lecturas de `esperando`: que una se quede sin
+ * respuesta no alcanza para dejar al cliente sin ticket.
+ */
+export async function conLimite<T>(registrar: (corte: AbortSignal) => Promise<T>): Promise<T> {
+  const corte = new AbortController();
+  const reloj = setTimeout(() => {
+    corte.abort();
+    nadieContesta();
+  }, hayConexion ? TIMEOUT_VENTA : TIMEOUT_VENTA_SIN_CONEXION);
+  try {
+    return await hastaElCorte(corte, registrar);
+  } catch (err) {
+    if (!corte.signal.aborted) throw err;
+    throw new VentaError(SIN_RESPUESTA, 'La base de datos no contesta.', 'Se cumplió el límite de espera.');
+  } finally {
+    clearTimeout(reloj);
   }
 }
 
