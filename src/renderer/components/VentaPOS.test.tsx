@@ -659,6 +659,204 @@ describe('VentaPOS — Rubros', () => {
   });
 });
 
+// ── CUANDO NO SE PUEDE LEER LA BASE ─────────────────────────────────────────
+//
+// Sin internet la venta sigue, pero faltaban tres cosas sin decir por qué: a crédito
+// no aparecía ningún cliente y ofrecía darlo de alta de nuevo, no estaba la «E» del
+// envase devuelto, y Rubros quedaba apagado.
+describe('VentaPOS — cuando no se puede leer la base', () => {
+  const REINTENTO_MS = 30_000;
+  const falla = (que: string) =>
+    Promise.resolve({ ok: false as const, codigo: 'UNKNOWN', mensaje: `Error al listar ${que}: TypeError: fetch failed` });
+  const SIN_CLIENTES = 'Error al listar clientes: TypeError: fetch failed';
+  const SIN_ENVASES = 'No se puede marcar el envase devuelto. Error al listar envases: TypeError: fetch failed';
+  const SIN_RUBROS = 'Rubros no está disponible. Error al listar categorías: TypeError: fetch failed';
+  const almacen = {
+    id_cliente: 42, nombre: 'Almacén Itá', ruc: '80099999-1', telefono: null,
+    direccion: null, limite_credito: 500000, saldo_deudor: 0, activo: true,
+  };
+  const clientes = vi.fn();
+  const envases = vi.fn();
+  const categorias = vi.fn();
+  const listas = [clientes, envases, categorias];
+
+  const pasar = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const nombre = () => screen.getByPlaceholderText('Consumidor final');
+  const alta = () => screen.queryByRole('button', { name: /^Dar de alta «/ });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    clientes.mockReset().mockImplementation(() => falla('clientes'));
+    envases.mockReset().mockImplementation(() => falla('envases'));
+    categorias.mockReset().mockImplementation(() => falla('categorías'));
+  });
+
+  function yaSeLee() {
+    clientes.mockImplementation(() => ok([almacen]));
+    envases.mockImplementation(() => ok([{ id_envase: 1, nombre: 'Botella', precio: 3000 }]));
+    categorias.mockImplementation(() => ok([{ id_categoria: 5, nombre: 'Fiambres', color: '#888888' }]));
+  }
+
+  /** `conectado` es lo que cree la aplicación: mira cada 30 segundos, y un corte corto se le pasa. */
+  async function montarSinBase({ conectado = false } = {}) {
+    window.api = {
+      ...stubApi(),
+      clientes: { listar: clientes, crear: () => ok({ id_cliente: 43, nombre: 'Despensa Luz' }) },
+      envases: { listar: envases },
+      categorias: { listar: categorias },
+    } as unknown as typeof window.api; // el stub cubre solo lo que esta pantalla usa
+    const pantalla = (hay: boolean) => (
+      <VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado={hay} pendientes={0} />
+    );
+    const { rerender } = render(pantalla(conectado));
+    await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+    return {
+      usuario: userEvent.setup(),
+      /** Pasa un rato sin conexión, y vuelve. */
+      volver: async () => {
+        await pasar(REINTENTO_MS);
+        rerender(pantalla(true));
+        await pasar(1);
+      },
+    };
+  }
+
+  it('dice por qué no está la «E» del envase devuelto, y se sigue escaneando igual', async () => {
+    const { usuario } = await montarSinBase();
+    expect(await screen.findByText(SIN_ENVASES)).toHaveClass('text-ui-pel');
+    await usuario.keyboard('7790001{Enter}');
+    await quedan([yerba, '1']);
+    expect(screen.queryByTitle('Marcar envase devuelto')).not.toBeInTheDocument();
+    expect(screen.getByText('Agregado: Yerba Kurupí 1kg')).toBeInTheDocument();
+    expect(screen.getByText(SIN_ENVASES)).toBeInTheDocument();
+  });
+
+  it('dice por qué Rubros está apagado', async () => {
+    await montarSinBase();
+    expect(await screen.findByText(SIN_RUBROS)).toHaveClass('text-ui-pel');
+    expect(screen.getByRole('button', { name: 'Rubros' })).toBeDisabled();
+  });
+
+  it('cuando vuelve la conexión lee lo que faltó, y los avisos se van sin mover el foco', async () => {
+    const { usuario, volver } = await montarSinBase();
+    await usuario.keyboard('7790001{Enter}');
+    await quedan([yerba, '1']);
+    await pasar(REINTENTO_MS * 3);
+    for (const lista of listas) expect(lista).toHaveBeenCalledTimes(1);
+
+    yaSeLee();
+    await volver();
+    for (const lista of listas) expect(lista).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(SIN_ENVASES)).not.toBeInTheDocument();
+    expect(screen.queryByText(SIN_RUBROS)).not.toBeInTheDocument();
+    expect(screen.getByTitle('Marcar envase devuelto')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rubros' })).toBeEnabled();
+    expect(inputEscaneo()).toHaveFocus();
+  });
+
+  it('si el corte fue corto y la aplicación no lo notó, también', async () => {
+    await montarSinBase({ conectado: true });
+    await screen.findByText(SIN_ENVASES);
+    yaSeLee();
+    await pasar(REINTENTO_MS);
+    for (const lista of listas) expect(lista).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(SIN_ENVASES)).not.toBeInTheDocument();
+    expect(screen.queryByText(SIN_RUBROS)).not.toBeInTheDocument();
+  });
+
+  it('si las consultas ni siquiera vuelven con un error, también avisa', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    for (const lista of listas) lista.mockImplementation(() => Promise.reject(new Error('se cortó')));
+    const { usuario } = await montarSinBase();
+    expect(await screen.findByText('No se puede marcar el envase devuelto. Error al cargar los envases.')).toBeInTheDocument();
+    expect(screen.getByText('Rubros no está disponible. Error al cargar los rubros.')).toBeInTheDocument();
+    await usuario.click(screen.getByRole('button', { name: 'Crédito' }));
+    expect(await screen.findByText('Error al cargar clientes.')).toBeInTheDocument();
+  });
+
+  // No hace falta un cliente: el nombre es solo para el ticket.
+  it('al contado no dice nada de los clientes, ni abre la lista encima del lector cuando llega', async () => {
+    const { usuario, volver } = await montarSinBase();
+    await screen.findByText(SIN_RUBROS);
+    await usuario.type(nombre(), 'almacén{Enter}');
+    expect(screen.queryByText(SIN_CLIENTES)).not.toBeInTheDocument();
+    yaSeLee();
+    await volver();
+    expect(clientes).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: /^Almacén Itá/ })).not.toBeInTheDocument();
+  });
+
+  describe('al vender a crédito', () => {
+    async function aCredito(texto: string) {
+      const caja = await montarSinBase();
+      await caja.usuario.click(screen.getByRole('button', { name: 'Crédito' }));
+      await caja.usuario.type(nombre(), texto);
+      return caja;
+    }
+
+    it('sin la lista muestra el error, y no ofrece dar de alta a uno que puede estar', async () => {
+      await aCredito('Almacén Itá');
+      expect(await screen.findByText(SIN_CLIENTES)).toHaveClass('text-ui-pel');
+      expect(screen.getByText('La venta a crédito necesita un cliente.')).toBeInTheDocument();
+      expect(alta()).not.toBeInTheDocument();
+    });
+
+    it('mientras se espera la respuesta tampoco lo ofrece', async () => {
+      clientes.mockImplementation(() => new Promise(() => undefined));
+      await aCredito('Almacén Itá');
+      expect(screen.getByText('La venta a crédito necesita un cliente.')).toBeInTheDocument();
+      expect(alta()).not.toBeInTheDocument();
+    });
+
+    it('cuando se la puede leer busca lo que ya estaba escrito, y el aviso se va', async () => {
+      const { usuario, volver } = await aCredito('almacén');
+      await screen.findByText(SIN_CLIENTES);
+      yaSeLee();
+      await volver();
+      expect(screen.queryByText(SIN_CLIENTES)).not.toBeInTheDocument();
+      expect(alta()).not.toBeInTheDocument();
+      expect(nombre()).toHaveFocus();
+      await usuario.keyboard('{ArrowDown}{Enter}');
+      expect(nombre()).toHaveValue('Almacén Itá');
+    });
+
+    it('y si no está, ahí sí ofrece el alta, y manda a buscarlo', async () => {
+      const { volver } = await aCredito('Despensa Luz');
+      await screen.findByText(SIN_CLIENTES);
+      yaSeLee();
+      await volver();
+      expect(alta()).toBeInTheDocument();
+      expect(screen.getByText(/necesita un cliente. Buscalo con/)).toBeInTheDocument();
+    });
+
+    it('con una lista de antes se sigue buscando en ella, pero el alta espera a la nueva', async () => {
+      clientes.mockImplementationOnce(() => ok([almacen]));
+      const { usuario } = await aCredito('Despensa Luz');
+      expect(await screen.findByText(`No se pudo actualizar la lista: sigue con los datos de antes. ${SIN_CLIENTES}`))
+        .toHaveClass('text-ui-pel');
+      expect(alta()).not.toBeInTheDocument();
+      await usuario.clear(nombre());
+      await usuario.type(nombre(), 'alma');
+      expect(screen.getByRole('button', { name: /^Almacén Itá/ })).toBeInTheDocument();
+    });
+
+    it('al recién dado de alta no lo ofrece de nuevo si la lista no se actualizó, y al volver queda elegido', async () => {
+      yaSeLee();
+      const { usuario, volver } = await aCredito('Despensa Luz');
+      await usuario.click(await screen.findByRole('button', { name: /^Dar de alta «/ }));
+      clientes.mockImplementation(() => falla('clientes'));
+      await usuario.click(screen.getByRole('button', { name: 'Dar de alta' }));
+      await screen.findByText(/sigue con los datos de antes/);
+      expect(alta()).not.toBeInTheDocument();
+
+      clientes.mockImplementation(() => ok([almacen, { ...almacen, id_cliente: 43, nombre: 'Despensa Luz' }]));
+      await volver();
+      expect(screen.getByText('Disponible')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Despensa Luz/ })).not.toBeInTheDocument();
+    });
+  });
+});
+
 // ── EL LECTOR ESCRIBE DONDE ESTÉ EL FOCO ────────────────────────────────────
 //
 // Un clic en cualquier botón se lo llevaba: lo que se escaneaba después se

@@ -14,7 +14,8 @@ interface Props {
 }
 
 export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Element {
-  const [arqueo, setArqueo] = useState<Arqueo | null>(null);
+  // null si no hay un turno abierto; undefined si no se sabe, porque no se pudo leer.
+  const [arqueo, setArqueo] = useState<Arqueo | null | undefined>(undefined);
   const [movimientos, setMovimientos] = useState<MovimientoCaja[]>([]);
   // Si no se pudieron leer va esto en su lugar: ni «sin movimientos» ni los de
   // antes, a los que les faltaría el que se acaba de cargar.
@@ -32,12 +33,22 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
   const [conceptoInput, setConceptoInput] = useState('');
   const { enCurso, unaALaVez } = useUnaALaVez();
 
+  // El turno que ya se veía queda, pero sin totales ni movimientos: les faltaría lo
+  // que se acaba de cargar. Si no había ninguno deja de saberse: puede ser que se lo
+  // acabe de abrir.
+  function noSePudoLeer(mensaje: string) {
+    setError(mensaje);
+    setArqueo((antes) => antes ?? undefined);
+    setResumen(null);
+    setErrorMovimientos('Error al cargar movimientos.');
+  }
+
   async function cargarEstado() {
     setCargando(true);
     setError(null);
     try {
       const r = await window.api.caja.arqueoAbierto(idUsuario);
-      if (!r.ok) { setError(r.mensaje); return; }
+      if (!r.ok) { noSePudoLeer(r.mensaje); return; }
 
       setArqueo(r.data);
       if (!r.data) {
@@ -54,10 +65,7 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
       setErrorMovimientos(rm.ok ? null : rm.mensaje);
       setResumen(rr.ok ? rr.data : null);
       if (!rr.ok) setError(rr.mensaje);
-    } catch {
-      setError('Error al cargar estado de caja.');
-      setErrorMovimientos('Error al cargar movimientos.');
-    }
+    } catch { noSePudoLeer('Error al cargar estado de caja.'); }
     finally { setCargando(false); }
   }
 
@@ -90,7 +98,8 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
 
   if (cargando) return <div className="flex h-full items-center justify-center text-ui-txt">Cargando…</div>;
 
-  const abierta = arqueo !== null && arqueo.estado === 'abierta';
+  const sinLeer = arqueo === undefined;
+  const abierta = arqueo?.estado === 'abierta';
   const importe = (monto: number | undefined) => (monto === undefined ? '—' : formatearGs(monto));
 
   const tituloModal = modal === 'abrir' ? 'Apertura de caja'
@@ -106,7 +115,9 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
       <TituloModulo
-        derecha={<Etiqueta tono={abierta ? 'ok' : 'neutro'}>{abierta ? 'Caja abierta' : 'Caja cerrada'}</Etiqueta>}
+        derecha={(
+          <Etiqueta tono={abierta ? 'ok' : 'neutro'}>{sinLeer ? '—' : abierta ? 'Caja abierta' : 'Caja cerrada'}</Etiqueta>
+        )}
       >
         Apertura y arqueo de caja
       </TituloModulo>
@@ -123,7 +134,7 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
 
       <BarraHerramientas
         acciones={
-          pestana === 'historial' ? undefined : abierta ? (
+          pestana === 'historial' || sinLeer ? undefined : abierta ? (
             <>
               <button type="button" onClick={() => { setMontoInput(''); setConceptoInput(''); setModal('entrada'); }} className="ui-boton">
                 Entrada de efectivo
@@ -145,7 +156,7 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
         }
       >
         <span className="text-[11px] text-ui-txs">
-          {abierta && arqueo
+          {sinLeer ? 'Volvé a entrar a esta pantalla para reintentar.' : abierta && arqueo
             ? `Turno abierto el ${new Date(arqueo.fecha_apertura).toLocaleString('es-PY')}.`
             : 'Abrí la caja antes de la primera venta del turno.'}
         </span>
@@ -154,7 +165,7 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
       {error && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{error}</Aviso></div>}
       {mensaje && <div className="shrink-0 px-2 pt-2"><Aviso tono="ok">{mensaje}</Aviso></div>}
 
-      {pestana === 'turno' && (
+      {pestana === 'turno' && !sinLeer && (
         !abierta || !arqueo ? (
           <Vacio>No hay ninguna caja abierta en este puesto.</Vacio>
         ) : (
@@ -206,7 +217,7 @@ export default function CajaControl({ idUsuario, nombreCajero }: Props): JSX.Ele
         )
       )}
 
-      {pestana === 'cierre' && (
+      {pestana === 'cierre' && !sinLeer && (
         !arqueo ? (
           <Vacio>Abrí la caja para poder arquearla al final del turno.</Vacio>
         ) : !resumen ? (

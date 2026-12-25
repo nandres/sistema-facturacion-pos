@@ -240,3 +240,63 @@ describe('Cuenta corriente — cuando la lista no se puede leer', () => {
     expect(screen.queryByText(SIGUE_LA_DE_ANTES)).not.toBeInTheDocument();
   });
 });
+
+// Sin internet son unos siete segundos: alcanza para leer que nadie debe nada.
+describe('Cuenta corriente — mientras se espera la lista', () => {
+  const NO_HAY = 'Sin clientes con crédito habilitado.';
+
+  /** Deja la lectura en camino y devuelve cómo hacer que conteste. */
+  function enCamino() {
+    let volver = (_data: ClienteFiado[]): void => undefined;
+    listar.mockImplementationOnce(() => new Promise((listo) => { volver = (data) => listo({ ok: true, data }); }));
+    return (data: ClienteFiado[]) => act(async () => volver(data));
+  }
+
+  it('la primera vez no dice que nadie debe', async () => {
+    cleanup();
+    const volver = enCamino();
+    render(<Fiado />);
+    expect(screen.getByText('Cargando…')).toBeInTheDocument();
+    expect(screen.queryByText(NO_HAY)).not.toBeInTheDocument();
+    expect(screen.getByText('Deuda total').nextElementSibling).toHaveTextContent('—');
+    expect(screen.getByText('clientes con crédito habilitado.')).toHaveTextContent('— clientes con crédito habilitado.');
+
+    await volver([cliente(1, 'Almacén Itá')]);
+    expect(screen.getByText('Deuda total').nextElementSibling).toHaveTextContent('100.000');
+    expect(screen.queryByText('Cargando…')).not.toBeInTheDocument();
+  });
+
+  it('si de verdad no hay ninguno, lo dice', async () => {
+    cleanup();
+    listar.mockImplementation(() => ok([]));
+    render(<Fiado />);
+    expect(await screen.findByText(NO_HAY)).toBeInTheDocument();
+    expect(screen.getByText('Deuda total').nextElementSibling).toHaveTextContent('0');
+  });
+
+  it('si no había ninguno, deja de asegurarlo mientras se vuelve a leer', async () => {
+    cleanup();
+    listar.mockImplementationOnce(() => ok([]));
+    render(<Fiado />);
+    await screen.findByText(NO_HAY);
+
+    const volver = enCamino();
+    await userEvent.click(screen.getByRole('button', { name: 'Nuevo cliente' }));
+    await userEvent.type(screen.getByLabelText('Nombre *'), 'Nuevo');
+    await userEvent.click(screen.getByRole('button', { name: 'Guardar cliente' }));
+    expect(await screen.findByText('Cargando…')).toBeInTheDocument();
+    expect(screen.queryByText(NO_HAY)).not.toBeInTheDocument();
+    await volver([cliente(3, 'Nuevo')]);
+    expect(screen.getByText('Nuevo', { selector: 'td' })).toBeInTheDocument();
+  });
+
+  it('con una a la vista, la deja mientras se vuelve a leer', async () => {
+    const volver = enCamino();
+    await userEvent.click(enLaFilaDe('Almacén Itá', 'Cobrar'));
+    await userEvent.type(screen.getByLabelText('Monto a cobrar (Gs.)'), '5000{Enter}');
+    expect(await screen.findByText('Pago de 5.000 registrado')).toBeInTheDocument();
+    expect(screen.getByText('Despensa Luz', { selector: 'td' })).toBeInTheDocument();
+    expect(screen.queryByText('Cargando…')).not.toBeInTheDocument();
+    await volver([cliente(2, 'Despensa Luz')]);
+  });
+});

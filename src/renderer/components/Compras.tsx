@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { Proveedor, CompraDB } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Caja, Campo, Pestanas, TituloModulo, Vacio } from '../ui';
+import { useLista } from '../hooks/useLista';
 import { useUnaALaVez } from '../hooks/useUnaALaVez';
 
 type Tab = 'proveedores' | 'nueva' | 'historial';
@@ -16,14 +17,18 @@ interface LineaCompraUI {
   precio_costo: number;
 }
 
+const PROVEEDOR_CREADO = 'Proveedor creado';
+
 interface Props {
   idUsuario: number;
 }
 
 export default function Compras({ idUsuario }: Props) {
   const [tab, setTab] = useState<Tab>('proveedores');
-  const [proveedores, setProveedores] = useState<Proveedor[]>([]);
-  const [compras, setCompras] = useState<CompraDB[]>([]);
+  const proveedores = useLista<Proveedor>(() => window.api.proveedores.listar(), 'Error al cargar proveedores.');
+  const compras = useLista<CompraDB>(
+    () => window.api.compras.listar(undefined, undefined, idUsuario), 'Error al cargar compras.',
+  );
   const [showNuevoProv, setShowNuevoProv] = useState(false);
   const [provRuc, setProvRuc] = useState('');
   const [provRazon, setProvRazon] = useState('');
@@ -39,23 +44,20 @@ export default function Compras({ idUsuario }: Props) {
   const scanRef = useRef<HTMLInputElement>(null);
   const [mensaje, setMensaje] = useState('');
   const [tipoMensaje, setTipoMensaje] = useState<'ok' | 'error'>('ok');
+  // Lo último fue un alta que salió bien.
+  const [recienCreado, setRecienCreado] = useState(false);
   const { enCurso, unaALaVez } = useUnaALaVez();
 
   const mostrarMensaje = useCallback((msg: string, tipo: 'ok' | 'error') => {
     setMensaje(msg);
     setTipoMensaje(tipo);
+    setRecienCreado(false);
     setTimeout(() => setMensaje(''), 3000);
   }, []);
 
   useEffect(() => {
-    cargarProveedores();
+    proveedores.cargar();
   }, []);
-
-  async function cargarProveedores() {
-    const r = await window.api.proveedores.listar();
-    if (r.ok) setProveedores(r.data);
-    else mostrarMensaje(r.mensaje, 'error');
-  }
 
   async function crearProveedor() {
     if (!provRazon.trim()) { mostrarMensaje('Razón social requerida', 'error'); return; }
@@ -66,10 +68,11 @@ export default function Compras({ idUsuario }: Props) {
       contacto: provContacto.trim() || undefined,
     });
     if (r.ok) {
-      mostrarMensaje('Proveedor creado', 'ok');
+      mostrarMensaje(PROVEEDOR_CREADO, 'ok');
+      setRecienCreado(true);
       setShowNuevoProv(false);
       setProvRuc(''); setProvRazon(''); setProvTel(''); setProvContacto('');
-      cargarProveedores();
+      proveedores.cargar();
     } else mostrarMensaje(r.mensaje, 'error');
   }
 
@@ -117,15 +120,15 @@ export default function Compras({ idUsuario }: Props) {
     } else mostrarMensaje(r.mensaje, 'error');
   }
 
-  async function cargarHistorial() {
-    const r = await window.api.compras.listar(undefined, undefined, idUsuario);
-    if (r.ok) setCompras(r.data);
-    else mostrarMensaje(r.mensaje, 'error');
-  }
-
   useEffect(() => {
-    if (tab === 'historial') cargarHistorial();
+    if (tab === 'historial') compras.cargar();
   }, [tab]);
+
+  // Los avisos duran tres segundos y la lista, sin internet, tarda siete en fallar. El
+  // del alta sigue hasta que se la pueda leer: sin él parece que no entró, y se lo
+  // carga de nuevo.
+  const altaSinVer = recienCreado && (proveedores.cargando || proveedores.aviso !== null);
+  const mensajeALaVista = mensaje || (altaSinVer ? PROVEEDOR_CREADO : '');
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
@@ -146,16 +149,24 @@ export default function Compras({ idUsuario }: Props) {
         activa={tab}
         onCambiar={setTab}
         opciones={[
-          { valor: 'proveedores' as Tab, etiqueta: 'Proveedores', contador: proveedores.length },
+          { valor: 'proveedores' as Tab, etiqueta: 'Proveedores', contador: proveedores.sinLeer ? '—' : proveedores.lista.length },
           { valor: 'nueva' as Tab, etiqueta: 'Cargar compra' },
-          { valor: 'historial' as Tab, etiqueta: 'Historial', contador: compras.length },
+          { valor: 'historial' as Tab, etiqueta: 'Historial', contador: compras.sinLeer ? '—' : compras.lista.length },
         ]}
       />
 
-      {mensaje && (
+      {mensajeALaVista && (
         <div className="shrink-0 px-2 pt-2">
-          <Aviso tono={tipoMensaje === 'ok' ? 'ok' : 'peligro'}>{mensaje}</Aviso>
+          <Aviso tono={tipoMensaje === 'ok' ? 'ok' : 'peligro'}>{mensajeALaVista}</Aviso>
         </div>
+      )}
+      {/* En las tres solapas: sin ellos no hay a quién elegir en una compra, ni de
+          quién es cada una en el historial. */}
+      {proveedores.aviso && (
+        <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{proveedores.aviso}</Aviso></div>
+      )}
+      {tab === 'historial' && compras.aviso && (
+        <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{compras.aviso}</Aviso></div>
       )}
 
       {/* ── Proveedores ── */}
@@ -203,7 +214,9 @@ export default function Compras({ idUsuario }: Props) {
           )}
 
           <div className="min-h-0 flex-1 overflow-auto border-t border-ui-bdf bg-ui-sup">
-            {proveedores.length === 0 ? (
+            {proveedores.sinLeer ? (
+              proveedores.cargando && <Vacio>Cargando…</Vacio>
+            ) : proveedores.lista.length === 0 ? (
               <Vacio>No hay proveedores dados de alta.</Vacio>
             ) : (
               <table className="ui-grilla">
@@ -216,7 +229,7 @@ export default function Compras({ idUsuario }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {proveedores.map((p) => (
+                  {proveedores.lista.map((p) => (
                     <tr key={p.id_proveedor}>
                       <td className="num text-ui-txs">{p.ruc || '—'}</td>
                       <td className="font-medium">{p.razon_social}</td>
@@ -248,7 +261,7 @@ export default function Compras({ idUsuario }: Props) {
                 onChange={(e) => setProvSel(e.target.value ? Number(e.target.value) : '')}
               >
                 <option value="">Sin proveedor</option>
-                {proveedores.map((p) => <option key={p.id_proveedor} value={p.id_proveedor}>{p.razon_social}</option>)}
+                {proveedores.lista.map((p) => <option key={p.id_proveedor} value={p.id_proveedor}>{p.razon_social}</option>)}
               </select>
             </Campo>
             <Campo rotulo="Factura n.º" className="w-48">
@@ -342,7 +355,9 @@ export default function Compras({ idUsuario }: Props) {
       {/* ── Historial ── */}
       {tab === 'historial' && (
         <div className="min-h-0 flex-1 overflow-auto border-t border-ui-bdf bg-ui-sup">
-          {compras.length === 0 ? (
+          {compras.sinLeer ? (
+            compras.cargando && <Vacio>Cargando…</Vacio>
+          ) : compras.lista.length === 0 ? (
             <Vacio>No hay compras registradas.</Vacio>
           ) : (
             <table className="ui-grilla">
@@ -356,8 +371,8 @@ export default function Compras({ idUsuario }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {compras.map((c) => {
-                  const prov = proveedores.find((p) => p.id_proveedor === c.id_proveedor);
+                {compras.lista.map((c) => {
+                  const prov = proveedores.lista.find((p) => p.id_proveedor === c.id_proveedor);
                   return (
                     <tr key={c.id_compra}>
                       <td className="num text-right text-ui-txs">{c.id_compra}</td>

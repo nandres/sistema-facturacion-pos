@@ -59,7 +59,8 @@ export function BarraHerramientas({ children, acciones }: {
    hace leer la pestaña como carpeta y no como botón seleccionado.
    ───────────────────────────────────────────────────────────────────────── */
 export function Pestanas<T extends string>({ opciones, activa, onCambiar }: {
-  opciones: { valor: T; etiqueta: string; contador?: number }[];
+  /** El contador es «—» si no se pudo leer. */
+  opciones: { valor: T; etiqueta: string; contador?: number | '—' }[];
   activa: T;
   onCambiar: (v: T) => void;
 }): JSX.Element {

@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  *
- * Qué dice Control de stock cuando no puede leer la base.
+ * Qué dice Control de stock, y su ventana de Rubros, cuando no puede leer la base.
  *
  * ── POR QUÉ ESTA PRUEBA EXISTE ─────────────────────────────────────────────
  *
@@ -12,7 +12,7 @@
  */
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, cleanup, screen } from '@testing-library/react';
+import { render, cleanup, screen, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import AlertaStock from './AlertaStock';
 import type { ProductoFaltante } from '../../shared/types/productos';
@@ -69,6 +69,18 @@ describe('Control de stock — la lista de lo que falta', () => {
 
     expect(await screen.findByText('Error al cargar el stock.')).toHaveClass('text-ui-pel');
     esperarQueNoAsegureNada();
+  });
+
+  it('mientras se espera la primera respuesta tampoco dice que no falta nada', async () => {
+    let volver = () => {};
+    critico.mockImplementation(() => new Promise((listo) => { volver = () => listo({ ok: true, data: [yerba] }); }));
+    render(<AlertaStock />);
+    expect(screen.getByText('Cargando…')).toBeInTheDocument();
+    expect(screen.getByText('— por reponer')).toBeInTheDocument();
+    esperarQueNoAsegureNada();
+
+    await act(async () => { volver(); });
+    expect(screen.getByText('1 por reponer')).toBeInTheDocument();
   });
 
   it('«Actualizar» sigue sin asegurar nada mientras espera, y si sale bien saca el error', async () => {
@@ -158,5 +170,66 @@ describe('Control de stock — «Lista de compras»', () => {
     await screen.findByRole('button', IMPRIMIR);
     expect(screen.getByText(ERROR_STOCK)).toBeInTheDocument();
     esperarQueNoAsegureNada();
+  });
+});
+
+// La caja guarda el catálogo para cuando no hay internet, así que esto se ve solo si
+// todavía no guardó ninguno. Decía «Sin rubros cargados.», y se los cargaba de nuevo.
+describe('Control de stock — los rubros', () => {
+  const ERROR = 'Error al listar categorías: TypeError: fetch failed';
+  const NO_HAY = 'Sin rubros cargados.';
+  const almacen = { id_categoria: 1, nombre: 'Almacén', color: '#336699' };
+
+  const listar = vi.fn<typeof window.api.categorias.listar>();
+
+  beforeEach(() => {
+    listar.mockReset().mockImplementation(() => ok([almacen]));
+    // @ts-expect-error el stub cubre solo lo que esta pantalla usa
+    window.api.categorias = { listar, crear: () => ok(almacen) };
+  });
+
+  async function abrir() {
+    render(<AlertaStock />);
+    await tocar('Rubros');
+    return within(screen.getByText('Rubros dados de alta').closest<HTMLElement>('.ui-caja')!);
+  }
+
+  it.each([
+    { que: 'vuelve con un error', responde: () => falla(ERROR), dice: ERROR },
+    { que: 'no vuelve', responde: () => Promise.reject(new Error('sin respuesta')), dice: 'Error al cargar los rubros.' },
+  ])('si $que, lo muestra y no dice que no hay', async ({ responde, dice }) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    listar.mockImplementation(responde);
+    const rubros = await abrir();
+    expect(await rubros.findByText(dice)).toHaveClass('text-ui-pel');
+    expect(rubros.queryByText(NO_HAY)).not.toBeInTheDocument();
+  });
+
+  it('si falla después de agregar uno, los que ya se veían quedan', async () => {
+    const rubros = await abrir();
+    await rubros.findByText('Almacén');
+
+    listar.mockImplementation(() => falla(ERROR));
+    await userEvent.type(screen.getByLabelText('Nombre del rubro'), 'Bebidas');
+    await tocar('Agregar');
+    expect(await rubros.findByText(`No se pudo actualizar la lista: sigue con los datos de antes. ${ERROR}`)).toHaveClass('text-ui-pel');
+    expect(rubros.getByText('Almacén')).toBeInTheDocument();
+  });
+
+  it('al abrirla de nuevo, si se pudo leer, el error se va', async () => {
+    listar.mockImplementationOnce(() => falla(ERROR));
+    const rubros = await abrir();
+    await rubros.findByText(ERROR);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Cerrar' })[0]);
+
+    await tocar('Rubros');
+    expect(await screen.findByText('Almacén')).toBeInTheDocument();
+    expect(screen.queryByText(ERROR)).not.toBeInTheDocument();
+  });
+
+  it('si de verdad no hay ninguno, lo dice', async () => {
+    listar.mockImplementation(() => ok([]));
+    const rubros = await abrir();
+    expect(await rubros.findByText(NO_HAY)).toBeInTheDocument();
   });
 });

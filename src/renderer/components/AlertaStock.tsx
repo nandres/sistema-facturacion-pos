@@ -2,7 +2,8 @@ import { useEffect, useState, type JSX } from 'react';
 import type { ProductoAlertaStock } from '../../shared/types/ventas';
 import { formatearGs } from '../utils/formatoGuarani';
 import { Aviso, BarraHerramientas, Caja, Campo, Modal, TituloModulo, Vacio } from '../ui';
-import type { ProductoFaltante } from '../../shared/types/productos';
+import { useLista } from '../hooks/useLista';
+import type { Categoria, ProductoFaltante } from '../../shared/types/productos';
 
 const STOCK_LIMITE = 5;
 
@@ -20,8 +21,7 @@ export default function AlertaStock(): JSX.Element {
   const [listaComprasProd, setListaComprasProd] = useState<ProductoFaltante[] | null>(null);
   const [generandoLista, setGenerandoLista] = useState(false);
   const [showCatModal, setShowCatModal] = useState(false);
-  const [categorias, setCategorias] = useState<{ id_categoria: number; nombre: string; color: string }[]>([]);
-  const [catCargando, setCatCargando] = useState(false);
+  const rubros = useLista<Categoria>(() => window.api.categorias.listar(), 'Error al cargar los rubros.');
   const [nuevaCatNombre, setNuevaCatNombre] = useState('');
   const [nuevaCatColor, setNuevaCatColor] = useState('#6366f1');
   const [catGuardando, setCatGuardando] = useState(false);
@@ -113,20 +113,12 @@ export default function AlertaStock(): JSX.Element {
     }
   }
 
-  async function cargarCategorias() {
-    setCatCargando(true);
-    try {
-      const r = await window.api.categorias.listar();
-      if (r.ok) setCategorias(r.data);
-    } finally { setCatCargando(false); }
-  }
-
   async function crearCategoria() {
     if (!nuevaCatNombre.trim()) return;
     setCatGuardando(true);
     try {
       const r = await window.api.categorias.crear(nuevaCatNombre.trim(), nuevaCatColor);
-      if (r.ok) { setNuevaCatNombre(''); setNuevaCatColor('#6366f1'); cargarCategorias(); }
+      if (r.ok) { setNuevaCatNombre(''); setNuevaCatColor('#6366f1'); rubros.cargar(); }
       else alert(r.mensaje);
     } finally { setCatGuardando(false); }
   }
@@ -135,13 +127,13 @@ export default function AlertaStock(): JSX.Element {
     if (!window.confirm('¿Eliminar esta categoría? Los productos quedarán sin categoría.')) return;
     try {
       const r = await window.api.categorias.eliminar(id);
-      if (r.ok) cargarCategorias();
+      if (r.ok) rubros.cargar();
       else alert(r.mensaje);
     } catch { /* ignore */ }
   }
 
   // Sin nada leído no se sabe cuánto falta: un cero diría que alcanza.
-  const sinLeer = error !== null && productos.length === 0;
+  const sinLeer = productos.length === 0 && (cargando || error !== null);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
@@ -152,7 +144,7 @@ export default function AlertaStock(): JSX.Element {
       <BarraHerramientas
         acciones={
           <>
-            <button type="button" onClick={() => { cargarCategorias(); setShowCatModal(true); }} className="ui-boton">
+            <button type="button" onClick={() => { rubros.cargar(); setShowCatModal(true); }} className="ui-boton">
               Rubros
             </button>
             <button type="button" onClick={importarExcel} disabled={importando} className="ui-boton">
@@ -316,14 +308,15 @@ export default function AlertaStock(): JSX.Element {
             </div>
 
             <Caja titulo="Rubros dados de alta" cuerpoClassName="p-0">
-              {catCargando ? (
+              {rubros.aviso && <div className="p-2"><Aviso tono="peligro">{rubros.aviso}</Aviso></div>}
+              {rubros.cargando ? (
                 <Vacio>Cargando…</Vacio>
-              ) : categorias.length === 0 ? (
+              ) : rubros.sinLeer ? null : rubros.lista.length === 0 ? (
                 <Vacio>Sin rubros cargados.</Vacio>
               ) : (
                 <table className="ui-grilla">
                   <tbody>
-                    {categorias.map((c) => (
+                    {rubros.lista.map((c) => (
                       <tr key={c.id_categoria}>
                         <td className="w-7 text-center">
                           <span className="inline-block h-3 w-3 border border-ui-bdf align-middle" style={{ backgroundColor: c.color }} />

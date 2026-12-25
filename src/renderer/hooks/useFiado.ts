@@ -17,17 +17,21 @@
 // El hook devuelve los nombres tal cual los usaba la pantalla, para que la
 // extracción no toque una sola línea del JSX.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ClienteFiado } from '../../shared/types/ventas';
-import { buscarPorRuc } from '../../shared/clientes/fiado';
+import { buscarPorNombre, buscarPorRuc } from '../../shared/clientes/fiado';
+import { useLista } from './useLista';
 
 /** Cómo se cobra la venta, en el vocabulario del SET. */
 export type CondicionVenta = 'contado' | 'credito';
 
-export function useFiado() {
+/** `conectado`: si los clientes no se pudieron leer, se los vuelve a pedir mientras lo esté. */
+export function useFiado(conectado: boolean) {
   const [modoFiado, setModoFiado] = useState(false);
   const [clienteFiadoSel, setClienteFiadoSel] = useState<number | null>(null);
-  const [clientesFiado, setClientesFiado] = useState<ClienteFiado[]>([]);
+  const {
+    lista: clientesFiado, sinLeer: sinLeerClientes, aviso: avisoClientes, cargar: cargarClientesFiado,
+  } = useLista<ClienteFiado>(() => window.api.clientes.listar(), 'Error al cargar clientes.', { insistir: conectado });
   const [resultadosFiado, setResultadosFiado] = useState<ClienteFiado[]>([]);
   const [indiceFiadoSel, setIndiceFiadoSel] = useState(-1);
   const [showCrearCliente, setShowCrearCliente] = useState(false);
@@ -41,10 +45,17 @@ export function useFiado() {
   const [rucCliente, setRucCliente] = useState('');
   const [razonSocial, setRazonSocial] = useState('');
 
-  async function cargarClientesFiado() {
-    const r = await window.api.clientes.listar();
-    if (r.ok) setClientesFiado(r.data);
-  }
+  // Sin la lista, o con una vieja, no se sabe si un cliente ya está: ofrecer darlo de
+  // alta sería cargarlo de nuevo.
+  const clientesAlDia = !sinLeerClientes && avisoClientes === null;
+
+  // El nombre pudo quedar escrito antes de poder leerla: se busca ahora, como si se
+  // terminara de escribir. Si no, un cliente que está parecería que no.
+  useEffect(() => {
+    if (clientesAlDia && modoFiado && clienteFiadoSel === null) {
+      setResultadosFiado(buscarPorNombre(clientesFiado, razonSocial));
+    }
+  }, [clientesAlDia]);
 
   // Solo cambia la condicion de la venta. El cliente elegido sobrevive al
   // cambio a proposito: una factura al contado tambien lleva RUC y razon
@@ -88,7 +99,7 @@ export function useFiado() {
   return {
     modoFiado, setModoFiado,
     clienteFiadoSel, setClienteFiadoSel,
-    clientesFiado, setClientesFiado,
+    clientesFiado, avisoClientes, sinLeerClientes, clientesAlDia,
     resultadosFiado, setResultadosFiado,
     indiceFiadoSel, setIndiceFiadoSel,
     showCrearCliente, setShowCrearCliente,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from 'react';
 import type { Producto } from '../../shared/types/productos';
 import { formatearGs } from '../utils/formatoGuarani';
-import { BarraHerramientas, Caja, Campo, Fila, Modal, Vacio } from '../ui';
+import { Aviso, BarraHerramientas, Caja, Campo, Fila, Modal, Vacio } from '../ui';
 
 interface Props {
   onCerrar: () => void;
@@ -13,6 +13,7 @@ export default function ProductEditorModal({ onCerrar, codigoInicial }: Props): 
   const [resultados, setResultados] = useState<Producto[]>([]);
   const [seleccionado, setSeleccionado] = useState<Producto | null>(null);
   const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [creando, setCreando] = useState(false);
   const [editando, setEditando] = useState(false);
   const [nombre, setNombre] = useState('');
@@ -81,17 +82,30 @@ export default function ProductEditorModal({ onCerrar, codigoInicial }: Props): 
 
   useEffect(() => {
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    if (termino.trim().length < 2) { setResultados([]); return; }
+    if (termino.trim().length < 2) { setResultados([]); setError(null); setCargando(false); return; }
+    // Sin internet cada búsqueda tarda unos siete segundos en fallar, y mientras
+    // tanto se sigue escribiendo: vale solo lo que conteste la de lo escrito ahora.
+    let vigente = true;
     timeoutRef.current = setTimeout(async () => {
       setCargando(true);
+      let encontrados: Producto[] = [];
+      let fallo: string | null = null;
       try {
         const r = await window.api.productos.listar(termino.trim());
-        if (r.ok) setResultados(r.data);
-      } finally {
-        setCargando(false);
+        if (r.ok) encontrados = r.data;
+        else fallo = r.mensaje;
+      } catch (err) {
+        fallo = 'Error al buscar productos.';
+        console.error('[ProductEditorModal]', err);
       }
+      if (!vigente) return;
+      // Si falló no queda lo de antes, como en las listas: es de otra búsqueda, y
+      // Enter abriría un producto que no es.
+      setResultados(encontrados);
+      setError(fallo);
+      setCargando(false);
     }, 200);
-    return () => { if (timeoutRef.current) clearTimeout(timeoutRef.current); };
+    return () => { vigente = false; clearTimeout(timeoutRef.current); };
   }, [termino]);
 
   function editar(p: Producto) {
@@ -245,10 +259,12 @@ export default function ProductEditorModal({ onCerrar, codigoInicial }: Props): 
               </Campo>
             </BarraHerramientas>
 
+            {error && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{error}</Aviso></div>}
+
             <div className="min-h-0 flex-1 overflow-auto bg-ui-sup">
               {cargando ? (
                 <Vacio>Buscando…</Vacio>
-              ) : resultados.length === 0 ? (
+              ) : error ? null : resultados.length === 0 ? (
                 <Vacio>{termino ? 'Sin resultados.' : 'Escribí para buscar un producto.'}</Vacio>
               ) : (
                 <table className="ui-grilla">
