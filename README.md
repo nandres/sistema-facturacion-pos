@@ -65,7 +65,7 @@ por producto, así que el margen sale del dato real y no de un porcentaje fijo.*
 
 ### En un comercio
 
-**Para actualizar a 1.2.0**, primero hacé una copia de respaldo y verificá
+**Para actualizar a 1.2.1**, primero hacé una copia de respaldo y verificá
 las migraciones del comercio. Desde la versión 1.1.0 se agregaron cinco, que
 no van en el orden de su número:
 
@@ -75,7 +75,7 @@ no van en el orden de su número:
    `20261224000001_devoluciones_en_el_arqueo.sql`.
 2. Enseguida, la versión nueva. Cerrá el turno y probá la actualización en una
    caja de ensayo antes de pasar a las demás.
-3. Con todas las cajas en 1.2.0 y el local cerrado:
+3. Con todas las cajas en 1.2.1 y el local cerrado:
    `20261221000001_permisos_de_sesion.sql` y
    `20261221000002_auth_columnas_token.sql`. La segunda enciende el ingreso
    nuevo en las cajas que tengan cargada la clave pública.
@@ -219,7 +219,7 @@ Hasta el paso 3, ninguna caja se entera de la versión nueva. Es a propósito.
 
 ## Estado
 
-En uso. Verificaciones en verde: `typecheck`, `lint`, `test` (503 pruebas en la versión 1.2.0) y
+En uso. Verificaciones en verde: `typecheck`, `lint`, `test` y
 `build`, con 0 errores y 0 warnings.
 
 > **Antes de desplegar:** revisar que las migraciones de `supabase/migrations/`
