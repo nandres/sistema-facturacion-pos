@@ -1779,3 +1779,31 @@ describe('VentaPOS — el pie, con la ventana angosta', () => {
     for (const casillero of casilleros.children) expect(casillero).not.toHaveClass('shrink-0');
   });
 });
+
+describe('VentaPOS — el panel de cobro, con la ventana baja', () => {
+  // La app abre con 800 px de alto y el panel necesita 984. Cuando se desplazaba
+  // entero, «Cobrar» quedaba 148 px abajo del borde. jsdom no mide altos, así que
+  // esto cuida la estructura; que se vea se mide en la app.
+  const seDesplaza = (e: Element) => e.closest('.overflow-y-auto') !== null;
+
+  it('«Cobrar» y «Cancelar venta» quedan afuera de lo que se desplaza, al contado y a crédito', async () => {
+    montar();
+    const panel = (await screen.findByRole('button', { name: /^COBRAR/ })).closest('aside')!;
+    for (const condicion of ['Contado', 'Crédito']) {
+      await userEvent.click(screen.getByText(condicion, { selector: 'button' }));
+      for (const nombre of [/^COBRAR/, /^Cancelar venta/]) {
+        const boton = within(panel).getByRole('button', { name: nombre });
+        expect(seDesplaza(boton)).toBe(false);
+        expect(boton.parentElement).toHaveClass('shrink-0');
+      }
+      for (const titulo of ['Cliente', 'Totales', 'Operaciones']) expect(seDesplaza(within(panel).getByText(titulo))).toBe(true);
+    }
+  });
+
+  it('«Cobro» va primero, para que lo tapado no sea «Agregar pago»', async () => {
+    montar();
+    const cobro = (await screen.findByRole('button', { name: 'Agregar pago' })).closest('.ui-caja')!;
+    expect(seDesplaza(cobro)).toBe(true);
+    expect(cobro).toHaveClass('[@media(max-height:983px)]:order-first');
+  });
+});

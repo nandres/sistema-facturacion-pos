@@ -1301,206 +1301,213 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         </section>
 
         {/* ── Columna de cobro ── */}
-        <aside className="flex w-[336px] shrink-0 flex-col gap-2.5 overflow-y-auto p-2">
-          <Caja titulo="Cliente" cuerpoClassName="p-1.5">
-            {clienteCredito ? (
-              <div className="space-y-0.5">
-                <div className="truncate text-[12.5px] font-bold uppercase">{clienteCredito.nombre}</div>
-                <Fila etiqueta="Límite" valor={formatearGs(clienteCredito.limite_credito)} />
-                <Fila etiqueta="Deuda" valor={formatearGs(clienteCredito.saldo_deudor)} />
-                <Fila
-                  etiqueta="Disponible"
-                  valor={formatearGs(dispCredito)}
-                  fuerte
-                  tono={!modoFiado ? undefined : dispCredito >= total ? 'ok' : 'peligro'}
-                />
-                {modoFiado && dispCredito < total && (
-                  <div className="pt-1"><Aviso tono="peligro">Supera el límite de crédito</Aviso></div>
-                )}
-              </div>
-            ) : (
-              <p className="text-[12px] text-ui-txt">
-                {razonSocial.trim() ? razonSocial : 'Consumidor final'}
-                {modoFiado && (
-                  <span className="mt-1 block text-ui-pel">
-                    La venta a crédito necesita un cliente.{!sinLeerClientes && <> Buscalo con <Tecla>F1</Tecla>.</>}
-                  </span>
-                )}
-              </p>
-            )}
-
-            {modoFiado && avisoClientes && (
-              <div className="mt-1.5"><Aviso tono="peligro">{avisoClientes}</Aviso></div>
-            )}
-
-            {modoFiado && clientesAlDia && !clienteCredito && razonSocial.trim() && resultadosFiado.length === 0 && !showCrearCliente && (
-              <button
-                type="button"
-                onClick={() => { setNuevoClienteNombre(razonSocial.trim()); setNuevoClienteRuc(rucCliente.trim()); setShowCrearCliente(true); }}
-                className="ui-boton mt-1.5 w-full"
-              >
-                Dar de alta «{razonSocial.trim()}»
-              </button>
-            )}
-          </Caja>
-
-          <Caja titulo="Totales" cuerpoClassName="p-1.5">
-            <Fila etiqueta={`Ítems (${carrito.length})`} valor={unidades % 1 === 0 ? unidades : unidades.toFixed(3)} />
-            <Fila etiqueta="Bruto" valor={formatearGs(subtotalBruto)} />
-            {descuentoTotal > 0 && <Fila etiqueta="Descuentos" valor={`-${formatearGs(descuentoTotal)}`} tono="info" />}
-            <div className="my-1 border-t border-ui-bd" />
-            <Fila etiqueta="IVA incluido" valor={formatearGs(ivaTotal)} />
-          </Caja>
-
-          {!modoFiado && (
-            <Caja titulo="Cobro" cuerpoClassName="p-1.5">
-              <div className="mb-1.5 max-h-24 overflow-y-auto">
-                {pagos.length === 0 ? (
-                  <p className="text-[11.5px] italic text-ui-txt">Sin pagos registrados</p>
-                ) : (
-                  pagos.map((p, idx) => (
-                    <div key={idx} className="flex items-center gap-1 border-b border-ui-bd py-[2px] last:border-b-0">
-                      <span className="w-20 shrink-0 truncate text-[11.5px] capitalize text-ui-txs">{p.medio_pago}</span>
-                      <span className="num flex-1 text-right text-[12.5px] font-bold">{formatearGs(p.monto)}</span>
-                      <button
-                        type="button"
-                        onClick={() => eliminarPago(idx)}
-                        aria-label="Quitar pago"
-                        className="px-1 text-[13px] leading-none text-ui-txt hover:text-ui-pel"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="mb-1.5">
-                <select
-                  value={medioPagoSel}
-                  onChange={(e) => setMedioPagoSel(e.target.value as MedioPagoManual)}
-                  disabled={procesando}
-                  className="ui-campo w-full"
-                >
-                  <option value="efectivo">Efectivo</option>
-                  <option value="tarjeta">Tarjeta</option>
-                  <option value="transferencia">Transferencia</option>
-                  <option value="cheque">Cheque</option>
-                </select>
-              </div>
-
-              {/* Visor del importe que se esta componiendo. Es el campo de
-                  verdad, no un espejo: el teclado fisico escribe aca y el de
-                  pantalla tambien, asi que lo que se ve es siempre lo que se
-                  va a agregar. Antes era un campo angosto al lado del
-                  selector y el cajero no tenia a la vista lo que marcaba. */}
-              <div className="mb-1.5 border border-ui-bdf bg-ui-hund px-1.5 py-1">
-                <div className="flex items-baseline justify-between">
-                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-ui-txt">
-                    Importe · {ETIQUETA_MEDIO[medioPagoSel]}
-                  </span>
-                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-ui-txt">Gs.</span>
+        {/* Se desplaza la parte de arriba y no el panel entero: si no, con la ventana
+            a menos de 984 px de alto «Cobrar» quedaba abajo, fuera de la vista. */}
+        <aside className="flex w-[336px] shrink-0 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2">
+            <Caja titulo="Cliente" cuerpoClassName="p-1.5">
+              {clienteCredito ? (
+                <div className="space-y-0.5">
+                  <div className="truncate text-[12.5px] font-bold uppercase">{clienteCredito.nombre}</div>
+                  <Fila etiqueta="Límite" valor={formatearGs(clienteCredito.limite_credito)} />
+                  <Fila etiqueta="Deuda" valor={formatearGs(clienteCredito.saldo_deudor)} />
+                  <Fila
+                    etiqueta="Disponible"
+                    valor={formatearGs(dispCredito)}
+                    fuerte
+                    tono={!modoFiado ? undefined : dispCredito >= total ? 'ok' : 'peligro'}
+                  />
+                  {modoFiado && dispCredito < total && (
+                    <div className="pt-1"><Aviso tono="peligro">Supera el límite de crédito</Aviso></div>
+                  )}
                 </div>
-                <input
-                  type="text"
-                  value={montoCustomTexto}
-                  onChange={(e) => {
-                    const input = e.target;
-                    const pos = input.selectionStart ?? 0;
-                    const soloDigitos = input.value.replace(/\D/g, '');
-                    if (soloDigitos === '') { setMontoCustomTexto(''); return; }
-                    const n = parseInt(soloDigitos, 10);
-                    if (!Number.isFinite(n)) return;
-                    const digitosAntesCursor = (input.value.slice(0, pos).match(/\d/g) || []).length;
-                    const formateado = formatearGs(n);
-                    setMontoCustomTexto(formateado);
-                    let digitosVistos = 0;
-                    let nuevaPos = formateado.length;
-                    for (let i = 0; i < formateado.length; i++) {
-                      if (digitosVistos >= digitosAntesCursor) { nuevaPos = i; break; }
-                      if (/\d/.test(formateado[i])) digitosVistos++;
-                    }
-                    queueMicrotask(() => input.setSelectionRange(nuevaPos, nuevaPos));
-                  }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); agregarPagoCustom(); refocarEscaneo(); } }}
-                  placeholder="0"
-                  disabled={procesando}
-                  aria-label={`Importe a cobrar con ${ETIQUETA_MEDIO[medioPagoSel]}`}
-                  className="num w-full border-0 bg-transparent p-0 text-right text-[26px] font-bold leading-tight text-ui-tx outline-none placeholder:text-ui-txt"
-                />
-                {total > 0 && (
-                  <div className="mt-0.5 flex justify-between border-t border-ui-bd pt-0.5 text-[10.5px]">
-                    {faltaProyectado > 0 ? (
-                      <>
-                        <span className="font-bold uppercase tracking-wide text-ui-txt">Falta</span>
-                        <span className="num font-bold text-ui-pel">{formatearGs(faltaProyectado)}</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="font-bold uppercase tracking-wide text-ui-txt">Vuelto</span>
-                        <span className="num font-bold text-ui-ok">{formatearGs(vueltoProyectado)}</span>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
+              ) : (
+                <p className="text-[12px] text-ui-txt">
+                  {razonSocial.trim() ? razonSocial : 'Consumidor final'}
+                  {modoFiado && (
+                    <span className="mt-1 block text-ui-pel">
+                      La venta a crédito necesita un cliente.{!sinLeerClientes && <> Buscalo con <Tecla>F1</Tecla>.</>}
+                    </span>
+                  )}
+                </p>
+              )}
 
-              {/* Las denominaciones cargan el visor en vez de registrar el pago
-                  de una: suman, y respetan el medio de pago elegido. Antes
-                  forzaban efectivo y el importe no se veia en ningun lado. */}
-              <div className="mb-1.5 grid grid-cols-3 gap-1">
-                {DENOMINACIONES_RAPIDAS.map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => { sumarImporte(d); refocarEscaneo(); }}
-                    disabled={procesando}
-                    className="ui-boton num !px-1 !text-[11.5px]"
-                    title={`Sumar ${formatearGs(d)} al importe`}
-                  >
-                    {formatearGs(d)}
-                  </button>
-                ))}
-              </div>
+              {modoFiado && avisoClientes && (
+                <div className="mt-1.5"><Aviso tono="peligro">{avisoClientes}</Aviso></div>
+              )}
 
-              <TecladoNumerico
-                onTecla={escribirImporte}
-                onBorrar={borrarImporte}
-                onLimpiar={() => setMontoCustomTexto('')}
-                className="mb-1.5"
-              />
-
-              <div className="flex gap-1">
+              {modoFiado && clientesAlDia && !clienteCredito && razonSocial.trim() && resultadosFiado.length === 0 && !showCrearCliente && (
                 <button
                   type="button"
-                  onClick={() => { agregarPagoCustom(); refocarEscaneo(); }}
-                  disabled={procesando || digitosImporte === '' || parseInt(digitosImporte, 10) <= 0}
-                  className="ui-boton sel flex-1"
+                  onClick={() => { setNuevoClienteNombre(razonSocial.trim()); setNuevoClienteRuc(rucCliente.trim()); setShowCrearCliente(true); }}
+                  className="ui-boton mt-1.5 w-full"
                 >
-                  Agregar pago
+                  Dar de alta «{razonSocial.trim()}»
                 </button>
-                <button
-                  type="button"
-                  onClick={() => { setPagos([]); refocarEscaneo(); }}
-                  disabled={procesando || pagos.length === 0}
-                  className="ui-boton"
-                >
-                  Limpiar
-                </button>
-              </div>
+              )}
             </Caja>
-          )}
 
-          <Caja titulo="Operaciones" cuerpoClassName="p-1.5">
-            <GrillaOps ops={operaciones} columnas={3} />
-          </Caja>
+            <Caja titulo="Totales" cuerpoClassName="p-1.5">
+              <Fila etiqueta={`Ítems (${carrito.length})`} valor={unidades % 1 === 0 ? unidades : unidades.toFixed(3)} />
+              <Fila etiqueta="Bruto" valor={formatearGs(subtotalBruto)} />
+              {descuentoTotal > 0 && <Fila etiqueta="Descuentos" valor={`-${formatearGs(descuentoTotal)}`} tono="info" />}
+              <div className="my-1 border-t border-ui-bd" />
+              <Fila etiqueta="IVA incluido" valor={formatearGs(ivaTotal)} />
+            </Caja>
 
-          <div className="mt-auto flex flex-col gap-1 pt-1">
+            {/* Con la ventana baja va primero: si no, lo que quedaba tapado era «Agregar pago». */}
+            {!modoFiado && (
+              <Caja titulo="Cobro" className="[@media(max-height:983px)]:order-first" cuerpoClassName="p-1.5">
+                <div className="mb-1.5 max-h-24 overflow-y-auto">
+                  {pagos.length === 0 ? (
+                    <p className="text-[11.5px] italic text-ui-txt">Sin pagos registrados</p>
+                  ) : (
+                    pagos.map((p, idx) => (
+                      <div key={idx} className="flex items-center gap-1 border-b border-ui-bd py-[2px] last:border-b-0">
+                        <span className="w-20 shrink-0 truncate text-[11.5px] capitalize text-ui-txs">{p.medio_pago}</span>
+                        <span className="num flex-1 text-right text-[12.5px] font-bold">{formatearGs(p.monto)}</span>
+                        <button
+                          type="button"
+                          onClick={() => eliminarPago(idx)}
+                          aria-label="Quitar pago"
+                          className="px-1 text-[13px] leading-none text-ui-txt hover:text-ui-pel"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="mb-1.5">
+                  <select
+                    value={medioPagoSel}
+                    onChange={(e) => setMedioPagoSel(e.target.value as MedioPagoManual)}
+                    disabled={procesando}
+                    className="ui-campo w-full"
+                  >
+                    <option value="efectivo">Efectivo</option>
+                    <option value="tarjeta">Tarjeta</option>
+                    <option value="transferencia">Transferencia</option>
+                    <option value="cheque">Cheque</option>
+                  </select>
+                </div>
+
+                {/* Visor del importe que se esta componiendo. Es el campo de
+                    verdad, no un espejo: el teclado fisico escribe aca y el de
+                    pantalla tambien, asi que lo que se ve es siempre lo que se
+                    va a agregar. Antes era un campo angosto al lado del
+                    selector y el cajero no tenia a la vista lo que marcaba. */}
+                <div className="mb-1.5 border border-ui-bdf bg-ui-hund px-1.5 py-1">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-ui-txt">
+                      Importe · {ETIQUETA_MEDIO[medioPagoSel]}
+                    </span>
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-ui-txt">Gs.</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={montoCustomTexto}
+                    onChange={(e) => {
+                      const input = e.target;
+                      const pos = input.selectionStart ?? 0;
+                      const soloDigitos = input.value.replace(/\D/g, '');
+                      if (soloDigitos === '') { setMontoCustomTexto(''); return; }
+                      const n = parseInt(soloDigitos, 10);
+                      if (!Number.isFinite(n)) return;
+                      const digitosAntesCursor = (input.value.slice(0, pos).match(/\d/g) || []).length;
+                      const formateado = formatearGs(n);
+                      setMontoCustomTexto(formateado);
+                      let digitosVistos = 0;
+                      let nuevaPos = formateado.length;
+                      for (let i = 0; i < formateado.length; i++) {
+                        if (digitosVistos >= digitosAntesCursor) { nuevaPos = i; break; }
+                        if (/\d/.test(formateado[i])) digitosVistos++;
+                      }
+                      queueMicrotask(() => input.setSelectionRange(nuevaPos, nuevaPos));
+                    }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); agregarPagoCustom(); refocarEscaneo(); } }}
+                    placeholder="0"
+                    disabled={procesando}
+                    aria-label={`Importe a cobrar con ${ETIQUETA_MEDIO[medioPagoSel]}`}
+                    className="num w-full border-0 bg-transparent p-0 text-right text-[26px] font-bold leading-tight text-ui-tx outline-none placeholder:text-ui-txt"
+                  />
+                  {total > 0 && (
+                    <div className="mt-0.5 flex justify-between border-t border-ui-bd pt-0.5 text-[10.5px]">
+                      {faltaProyectado > 0 ? (
+                        <>
+                          <span className="font-bold uppercase tracking-wide text-ui-txt">Falta</span>
+                          <span className="num font-bold text-ui-pel">{formatearGs(faltaProyectado)}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-bold uppercase tracking-wide text-ui-txt">Vuelto</span>
+                          <span className="num font-bold text-ui-ok">{formatearGs(vueltoProyectado)}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Las denominaciones cargan el visor en vez de registrar el pago
+                    de una: suman, y respetan el medio de pago elegido. Antes
+                    forzaban efectivo y el importe no se veia en ningun lado. */}
+                <div className="mb-1.5 grid grid-cols-3 gap-1">
+                  {DENOMINACIONES_RAPIDAS.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => { sumarImporte(d); refocarEscaneo(); }}
+                      disabled={procesando}
+                      className="ui-boton num !px-1 !text-[11.5px]"
+                      title={`Sumar ${formatearGs(d)} al importe`}
+                    >
+                      {formatearGs(d)}
+                    </button>
+                  ))}
+                </div>
+
+                <TecladoNumerico
+                  onTecla={escribirImporte}
+                  onBorrar={borrarImporte}
+                  onLimpiar={() => setMontoCustomTexto('')}
+                  className="mb-1.5"
+                />
+
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => { agregarPagoCustom(); refocarEscaneo(); }}
+                    disabled={procesando || digitosImporte === '' || parseInt(digitosImporte, 10) <= 0}
+                    className="ui-boton sel flex-1"
+                  >
+                    Agregar pago
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPagos([]); refocarEscaneo(); }}
+                    disabled={procesando || pagos.length === 0}
+                    className="ui-boton"
+                  >
+                    Limpiar
+                  </button>
+                </div>
+              </Caja>
+            )}
+
+            <Caja titulo="Operaciones" cuerpoClassName="p-1.5">
+              <GrillaOps ops={operaciones} columnas={3} />
+            </Caja>
+          </div>
+
+          {/* En una pantalla de 768 maximizada quedan unos 720 px: uno al lado del otro,
+              «Agregar pago» también entra. */}
+          <div className="flex shrink-0 flex-col gap-1 border-ui-bd px-2 pb-2 pt-1 [@media(max-height:983px)]:border-t [@media(max-height:767px)]:flex-row">
             <button
               type="button"
               onClick={cobrar}
               disabled={procesando || carrito.length === 0 || (!modoFiado && montoRecibido < total)}
-              className="ui-boton pri !min-h-[46px] !text-[19px] !tracking-wide"
+              className="ui-boton pri !min-h-[46px] !text-[19px] !tracking-wide [@media(max-height:767px)]:flex-1"
             >
               {procesando ? 'PROCESANDO…' : <>COBRAR <Tecla>F12</Tecla></>}
             </button>
