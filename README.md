@@ -65,6 +65,16 @@ por producto, así que el margen sale del dato real y no de un porcentaje fijo.*
 
 ### En un comercio
 
+**Para actualizar a 1.2.0**, primero hacé una copia de respaldo y verificá
+las migraciones del comercio. Desde la versión 1.1.0 se agregaron cinco,
+desde `20261221000001_permisos_de_sesion.sql` hasta
+`20261224000001_devoluciones_en_el_arqueo.sql`. Aplicá las que falten en
+orden antes de instalar. Cerrá el turno, verificá que se hayan enviado
+las ventas pendientes y probá la actualización en una caja de ensayo.
+
+En la caja de ensayo comprobá el lector, el ticket, el vuelto, la anulación,
+una devolución y la sincronización de una venta sin conexión.
+
 El instalador es uno solo y sirve para cualquier cliente: no lleva adentro
 ninguna credencial ni ningún dato del negocio.
 
@@ -192,7 +202,7 @@ Hasta el paso 3, ninguna caja se entera de la versión nueva. Es a propósito.
 
 ## Estado
 
-En uso. Verificaciones en verde: `typecheck`, `lint`, `test` (171 pruebas) y
+En uso. Verificaciones en verde: `typecheck`, `lint`, `test` (503 pruebas en la versión 1.2.0) y
 `build`, con 0 errores y 0 warnings.
 
 > **Antes de desplegar:** revisar que las migraciones de `supabase/migrations/`
