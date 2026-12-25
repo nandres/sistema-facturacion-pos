@@ -23,6 +23,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, waitFor, within, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import VentaPOS from './VentaPOS';
+import { SIN_RESPUESTA } from '../../shared/types/api';
 import type { Categoria, Producto } from '../../shared/types/productos';
 import type { CarritoGuardado, Envase, VentaConLineas } from '../../shared/types/ventas';
 
@@ -88,6 +89,13 @@ function lineasConCodigo(codigo: string): number {
   if (!tabla) return 0;
   return within(tabla as HTMLElement).queryAllByText(codigo).length;
 }
+
+/** Espera a que el carrito tenga justo esos productos, con esas cantidades. */
+const quedan = (...esperados: [Producto, string][]) => waitFor(() => {
+  const renglones = [...document.querySelectorAll('.ui-grilla tbody tr')];
+  expect(renglones.map(({ children }) => [children[1].textContent, children[4].textContent]))
+    .toEqual(esperados.map(([p, cantidad]) => [p.codigo_barras, cantidad]));
+});
 
 beforeEach(() => {
   vi.useRealTimers();
@@ -268,6 +276,147 @@ describe('VentaPOS — el modo cantidad (*)', () => {
   });
 });
 
+// ── CON LA RED LENTA ────────────────────────────────────────────────────────
+//
+// Se escanea más rápido de lo que la base contesta. `*`, F3 y F4 son para lo
+// último que se leyó, y caían en el renglón de antes: se cobraba por un producto
+// la cantidad de otro.
+describe('VentaPOS — corregir lo último que se escaneó, antes de que entre', () => {
+  const azucar: Producto = { ...yerba, codigo_barras: '7790002', nombre: 'Azúcar 1kg' };
+  const fideos: Producto = { ...yerba, codigo_barras: '7790003', nombre: 'Fideos 500g' };
+
+  /** Desde acá la base no contesta hasta que se la suelta: `cuantas` lecturas, contando desde `cual`. */
+  async function conBaseLenta(...enCarrito: Producto[]) {
+    const usuario = userEvent.setup();
+    montar([yerba, azucar, fideos]);
+    await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+    for (const p of enCarrito) await escanear(usuario, p.codigo_barras);
+    await quedan(...enCarrito.map((p): [Producto, string] => [p, '1']));
+
+    const { obtener } = window.api.productos;
+    const enEspera: (() => void)[] = [];
+    window.api.productos.obtener = (codigo) => new Promise((listo) => {
+      enEspera.push(() => listo(obtener(codigo)));
+    });
+    const contestar = (cual = 0, cuantas = Infinity) => enEspera.splice(cual, cuantas).forEach((listo) => listo());
+    return { usuario, contestar, soltar: (cual?: number, cuantas?: number) => act(async () => contestar(cual, cuantas)) };
+  }
+
+  it.each([['de a una', 1], ['juntas', 2]])('dos lecturas que vuelven %s: la cantidad va a la última', async (_, cuantas) => {
+    const { usuario, soltar } = await conBaseLenta();
+    await escanear(usuario, azucar.codigo_barras);
+    await escanear(usuario, fideos.codigo_barras);
+    await soltar(0, cuantas);
+    await soltar(0, cuantas);
+    await escanear(usuario, '*3');
+    await quedan([azucar, '1'], [fideos, '3']);
+  });
+
+  it('si vuelven cruzadas también, haya entrado o no la primera', async () => {
+    const { usuario, soltar } = await conBaseLenta();
+    await escanear(usuario, azucar.codigo_barras);
+    await escanear(usuario, fideos.codigo_barras);
+    await soltar(1);
+    await escanear(usuario, '*3');
+    await quedan([fideos, '3']);
+    await soltar();
+    await escanear(usuario, '*4');
+    await quedan([fideos, '4'], [azucar, '1']);
+  });
+
+  it.each(['*', '{F3}'])('la cantidad con %s es del último que se escaneó, no de los de antes', async (tecla) => {
+    const { usuario, soltar } = await conBaseLenta(yerba);
+    await escanear(usuario, azucar.codigo_barras);
+    await escanear(usuario, fideos.codigo_barras);
+    await escanear(usuario, `${tecla}3`);
+    await escanear(usuario, azucar.codigo_barras);
+    await soltar();
+    await quedan([yerba, '1'], [azucar, '2'], [fideos, '3']);
+  });
+
+  it.each(['*', '{F3}'])('y con %s también si es el primero de la venta', async (tecla) => {
+    const { usuario, soltar } = await conBaseLenta();
+    await escanear(usuario, azucar.codigo_barras);
+    await escanear(usuario, `${tecla}3`);
+    await soltar();
+    await quedan([azucar, '3']);
+  });
+
+  // Escanear dos veces sin querer es para lo que más se usa F4: se va el renglón entero.
+  it('F4 anula lo que se escaneó, no el renglón de antes', async () => {
+    const { usuario, soltar } = await conBaseLenta(yerba);
+    await escanear(usuario, azucar.codigo_barras);
+    await escanear(usuario, azucar.codigo_barras);
+    await usuario.keyboard('{F4}');
+    expect(screen.getByText(`Línea anulada: ${azucar.codigo_barras}`)).toBeInTheDocument();
+    await escanear(usuario, fideos.codigo_barras);
+    await soltar();
+    await quedan([yerba, '1'], [fideos, '1']);
+  });
+
+  it.each<[string, (usuario: ReturnType<typeof userEvent.setup>) => Promise<void>]>([
+    ['un clic', (usuario) => usuario.click(screen.getByText(yerba.codigo_barras))],
+    ['las flechas', (usuario) => usuario.keyboard('{ArrowUp}')],
+  ])('si mientras tanto se eligió otro renglón con %s, es de ese', async (_, elegir) => {
+    const { usuario, soltar } = await conBaseLenta(yerba, fideos);
+    await escanear(usuario, azucar.codigo_barras);
+    await elegir(usuario);
+    await escanear(usuario, '*3');
+    await soltar();
+    await quedan([yerba, '3'], [fideos, '1'], [azucar, '1']);
+    await escanear(usuario, '*4');
+    await quedan([yerba, '4'], [fideos, '1'], [azucar, '1']);
+  });
+
+  it('y si se eligió otro producto por su nombre, también', async () => {
+    const { usuario, soltar } = await conBaseLenta(yerba);
+    window.api.productos.buscar = () => ok([fideos]);
+    await escanear(usuario, azucar.codigo_barras);
+    await usuario.type(inputEscaneo(), 'fideos');
+    await usuario.click(await screen.findByRole('button', { name: /Fideos/ }));
+    await soltar();
+    await quedan([yerba, '1'], [fideos, '1'], [azucar, '1']);
+    await escanear(usuario, '*3');
+    await quedan([yerba, '1'], [fideos, '3'], [azucar, '1']);
+  });
+
+  it('al anular un renglón se va también lo que de él estaba en camino, y nada más', async () => {
+    const { usuario, soltar } = await conBaseLenta(yerba, azucar);
+    await escanear(usuario, yerba.codigo_barras);
+    await escanear(usuario, fideos.codigo_barras);
+    await usuario.click(screen.getByTitle(`Anular ${yerba.nombre}`));
+    await soltar();
+    await quedan([azucar, '1'], [fideos, '1']);
+  });
+
+  it('aunque la tecla caiga justo cuando entra', async () => {
+    const { usuario, contestar } = await conBaseLenta(yerba);
+    await escanear(usuario, azucar.codigo_barras);
+    await act(async () => {
+      contestar();
+      await new Promise((seguir) => setTimeout(seguir));
+      fireEvent.keyDown(inputEscaneo(), { key: 'F4' });
+    });
+    await quedan([yerba, '1']);
+  });
+
+  it.each<[string, (usuario: ReturnType<typeof userEvent.setup>) => Promise<void>]>([
+    ['F4', (usuario) => usuario.keyboard('{F4}')],
+    ['el botón', (usuario) => usuario.click(screen.getByRole('button', { name: /^Anular línea/ }))],
+  ])('si ya entró todo, %s anula el renglón marcado y dice cuál', async (_, anular) => {
+    const { usuario } = await conBaseLenta(yerba, azucar);
+    await anular(usuario);
+    await quedan([yerba, '1']);
+    expect(screen.getByText(`Línea anulada: ${azucar.nombre}`)).toBeInTheDocument();
+  });
+
+  it('F4 sin nada para anular no dice nada', async () => {
+    const { usuario } = await conBaseLenta();
+    await usuario.keyboard('{F4}');
+    expect(screen.queryByText(/^Línea anulada/)).not.toBeInTheDocument();
+  });
+});
+
 // ── LA BÁSCULA Y EL LECTOR ──────────────────────────────────────────────────
 //
 // Con el peso puesto la caja pedía «Escanee el producto», pero tomaba el código
@@ -279,13 +428,6 @@ describe('VentaPOS — la báscula', () => {
   const agotado: Producto = { ...yerba, codigo_barras: '2000009999999', nombre: 'Mortadela', stock: 0 };
 
   const boton = (nombre: string) => screen.getByRole('button', { name: nombre });
-
-  /** Espera a que el carrito tenga justo esos productos, con esas cantidades. */
-  const quedan = (...esperados: [Producto, string][]) => waitFor(() => {
-    const renglones = [...document.querySelectorAll('.ui-grilla tbody tr')];
-    expect(renglones.map(({ children }) => [children[1].textContent, children[4].textContent]))
-      .toEqual(esperados.map(([p, cantidad]) => [p.codigo_barras, cantidad]));
-  });
 
   async function conBascula() {
     const usuario = userEvent.setup();
@@ -420,6 +562,16 @@ describe('VentaPOS — la báscula', () => {
       await screen.findByText('Sin stock: Mortadela');
       await escanear(usuario, queso.codigo_barras);
       await quedan([queso, '0.123']);
+    });
+
+    it('si se anula antes de que entre, el peso se va con él', async () => {
+      const { usuario, soltar } = await conBaseLenta(queso);
+      await escanear(usuario, '351');
+      await escanear(usuario, queso.codigo_barras);
+      await usuario.keyboard('{F4}');
+      await soltar();
+      expect(inputEscaneo().placeholder).toMatch(/^Peso en gramos/);
+      expect(lineasConCodigo(queso.codigo_barras)).toBe(0);
     });
 
     it('si se apaga la báscula, lo que sigue no se cobra por ese peso', async () => {
@@ -751,6 +903,24 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     const referencia = caja.cabecera(0).referencia_externa;
     expect(referencia).toMatch(/^[0-9a-f-]{36}$/);
     expect(caja.guardarVenta.mock.calls[0][0].cabecera.referencia_externa).toBe(referencia);
+  });
+
+  // Con el router prendido pero sin internet, preguntar si hay conexión son otros
+  // cinco segundos con el cliente esperando.
+  it('si nadie contestó a tiempo se guarda, sin preguntar nada más', async () => {
+    const caja = await montarConVenta();
+    caja.registrar.mockImplementation(() => Promise.resolve({
+      ok: false, codigo: SIN_RESPUESTA, mensaje: 'La base de datos no contesta.',
+    }));
+
+    await caja.pagarJusto();
+    await caja.cobrar();
+
+    expect(await screen.findByText(/^Venta guardada localmente/)).toBeInTheDocument();
+    expect(caja.verificarConexion).not.toHaveBeenCalled();
+    // Puede haber llegado igual: con la misma referencia, la base no la repite.
+    expect(caja.guardarVenta.mock.calls[0][0].cabecera.referencia_externa).toBe(caja.cabecera(0).referencia_externa);
+    expect(lineasConCodigo('7790001')).toBe(0);
   });
 
   it('volver a cobrar el mismo carrito repite la referencia', async () => {

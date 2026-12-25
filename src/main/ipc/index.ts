@@ -7,7 +7,7 @@ import { listarVentas, obtenerDetalleVenta, anularVenta, totalVendidoHoy } from 
 import { abrirCaja, cerrarCaja, obtenerArqueoAbierto, obtenerResumenTurno, listarArqueos } from '../services/arqueoCajaService';
 import { autenticar, cerrarSesionUsuario } from '../services/usuarioService';
 import { obtenerStockCritico } from '../services/stockService';
-import { verificarConexion, guardarVentaOffline, getVentasPendientes, getVentasFallidas, olvidarVentaFallida, sincronizarVentasPendientes, guardarCarritoUI, recuperarCarritoUI, cacheProductos } from '../services/offlineService';
+import { conLimite, verificarConexion, guardarVentaOffline, getVentasPendientes, getVentasFallidas, olvidarVentaFallida, sincronizarVentasPendientes, guardarCarritoUI, recuperarCarritoUI, cacheProductos } from '../services/offlineService';
 import { registrarVenta as registrarVentaCore } from '../services/ventaService';
 import { registrarMovimiento, listarMovimientos } from '../services/cajaMovimientoService';
 import { listarCuentas, crearCuenta, actualizarEstadoCuenta } from '../services/cuentaService';
@@ -60,8 +60,10 @@ export function registrarHandlersIPC(): void {
     return buscarProductos(query);
   });
 
+  // Con límite porque hay un cliente esperando: si nadie contesta, la caja la
+  // guarda y la manda después. Las de la cola van sin límite.
   registrar(CANALES.ventasRegistrar, async (input: VentaInput) => {
-    const resultado = await registrarVenta(input);
+    const resultado = await conLimite((corte) => registrarVenta(input, corte));
     return resultado;
   });
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type JSX } from 'react';
+import { useEffect, useRef, useState, type JSX, type SetStateAction } from 'react';
+import { flushSync } from 'react-dom';
 import type { Producto } from '../../shared/types/productos';
 import type { MedioPagoManual, TipoPago, VentaInput, DatosTicket, PagoInput, IntentoDeCobro } from '../../shared/types/ventas';
 import { formatearGs, formatearGsConPrefijo } from '../utils/formatoGuarani';
@@ -24,6 +25,18 @@ import {
   agregarLinea, cambiarCantidadLinea, fijarCantidad, quitarLineaDelCarrito, type LineaCarrito,
 } from '../../shared/carrito/lineas';
 import { pesoDesdeGramos } from '../../shared/carrito/bascula';
+import { SIN_RESPUESTA } from '../../shared/types/api';
+
+/** Un código escaneado que la base todavía no contestó, y lo que pasó mientras tanto. */
+interface Lectura {
+  codigo: string;
+  /** La que se tipeó para él. */
+  cantidad?: number;
+  /** Se anuló: cuando entre no se agrega. */
+  anulada?: boolean;
+  /** Ya se seleccionó algo posterior: cuando entre no se selecciona. */
+  superada?: boolean;
+}
 
 interface Props {
   idUsuario: number;
@@ -132,6 +145,11 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
   const basculaRef = useRef(modoBascula);
   basculaRef.current = modoBascula;
+
+  // En orden. `*`, F3 y F4 son para lo último que se leyó: si no entró todavía, lo
+  // esperan acá en vez de caer en el renglón de antes.
+  const enCaminoRef = useRef<Lectura[]>([]);
+  const ultimaLectura = () => enCaminoRef.current.filter((l) => !l.anulada && !l.superada).at(-1);
 
   // Venta a credito, cliente y cabecera fiscal. RUC y razon social son el
   // selector de cliente puesto arriba: cuando se elige un cliente se llenan
@@ -258,7 +276,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
     // F3 — cantidad. Misma puerta que `*`, para el que prefiere las de arriba.
     F3: () => {
-      if (carrito.length === 0) return;
+      if (carrito.length === 0 && !ultimaLectura()) return;
       setModoBascula(false);
       setModoCantidad(true);
       setCodigoEscaneo('');
@@ -266,13 +284,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     },
 
     // F4 — anular la linea seleccionada, que por defecto es la ultima leida.
-    F4: () => {
-      const idx = lineaSel >= 0 && lineaSel < carrito.length ? lineaSel : carrito.length - 1;
-      if (idx < 0) return;
-      const linea = carrito[idx];
-      quitarLinea(linea.codigo_barras);
-      setMensajeInfo(`Línea anulada: ${linea.nombre}`);
-    },
+    F4: () => anularLinea(),
 
     // Retener / recuperar la venta en curso.
     F7: () => {
@@ -341,7 +353,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   async function manejarEscaneo(evento: React.KeyboardEvent<HTMLInputElement>) {
     if (evento.key === '*') {
       evento.preventDefault();
-      if (carrito.length === 0) return;
+      if (carrito.length === 0 && !ultimaLectura()) return;
       if (modoBascula) setModoBascula(false);
       setModoCantidad(true);
       setCodigoEscaneo('');
@@ -362,7 +374,9 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     if (modoCantidad) {
       const cantidad = parseInt(codigo, 10);
       if (Number.isFinite(cantidad) && cantidad > 0) {
-        setCarrito((prev) => fijarCantidad(prev, lineaSel, cantidad));
+        const lectura = ultimaLectura();
+        if (lectura) lectura.cantidad = cantidad;
+        else setCarrito((prev) => fijarCantidad(prev, lineaSel, cantidad));
         setMensajeInfo(`Cantidad actualizada a ${cantidad}.`);
       }
       setModoCantidad(false);
@@ -390,9 +404,12 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     const peso = pesoPendiente;
     setPesoPendiente(null);
     let agregado = false;
+    const lectura: Lectura = { codigo };
+    enCaminoRef.current.push(lectura);
 
     try {
       const respuesta = await window.api.productos.obtener(codigo);
+      if (lectura.anulada) return;
       if (!respuesta.ok) {
         setMensajeError(respuesta.mensaje);
         return;
@@ -410,14 +427,17 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         return;
       }
       setCodigoCrearProducto(null);
-      agregado = agregarAlCarrito(producto, peso);
+      // Se dibuja ya: una tecla puede caer justo ahora, y lo que hay en pantalla
+      // todavía tiene seleccionado el renglón de antes.
+      agregado = flushSync(() => agregarAlCarrito(producto, peso, lectura));
     } catch (err) {
       console.error('[VentaPOS.manejarEscaneo]', err);
       setMensajeError('Error al consultar el producto.');
     } finally {
+      enCaminoRef.current = enCaminoRef.current.filter((l) => l !== lectura);
       // Si no se agregó nada, el peso sigue esperando su producto, salvo que
       // mientras tanto hayan apagado la báscula.
-      if (!agregado && basculaRef.current === modoBascula) setPesoPendiente((siguiente) => siguiente ?? peso);
+      if (!agregado && !lectura.anulada && basculaRef.current === modoBascula) setPesoPendiente((siguiente) => siguiente ?? peso);
       refocarEscaneo();
     }
   }
@@ -428,7 +448,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   }
 
   /** Agrega una unidad, o los kilos de `peso`. Devuelve si había stock. */
-  function agregarAlCarrito(producto: Producto, peso: number | null): boolean {
+  function agregarAlCarrito(producto: Producto, peso: number | null, lectura?: Lectura): boolean {
     if (producto.stock <= 0) {
       setMensajeError(`Sin stock: ${producto.nombre}`);
       return false;
@@ -437,19 +457,20 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     playScan();
 
     // La linea que se acaba de tocar queda seleccionada: es sobre la que van a
-    // caer F3 (cantidad) y F4 (anular) si el cajero corrige enseguida.
-    const idxPrevio = carrito.findIndex((l) => l.codigo_barras === producto.codigo_barras);
-    setLineaSel(idxPrevio === -1 ? carrito.length : idxPrevio);
+    // caer F3 (cantidad) y F4 (anular) si el cajero corrige enseguida. Salvo que
+    // haya tardado y ya se haya seleccionado algo posterior.
+    const seleccionar = !lectura?.superada;
+    if (seleccionar) superarLecturas(lectura);
 
     // Se calcula sobre `prev`, no sobre `carrito`: el lector dispara rapido y
     // dos lecturas seguidas pueden caer en el mismo lote de React.
     setCarrito((prev) => {
       const r = agregarLinea(prev, producto, peso ?? 1);
-      if (!r.ok) {
-        setMensajeError(`Stock insuficiente para ${r.nombre} (disponible: ${r.disponible}).`);
-        return prev;
-      }
-      return r.carrito;
+      if (!r.ok) setMensajeError(`Stock insuficiente para ${r.nombre} (disponible: ${r.disponible}).`);
+      const lineas = r.ok ? r.carrito : prev;
+      const idx = lineas.findIndex((l) => l.codigo_barras === producto.codigo_barras);
+      if (seleccionar) setLineaSel(idx);
+      return lectura?.cantidad ? fijarCantidad(lineas, idx, lectura.cantidad) : lineas;
     });
     setMensajeInfo(`Agregado: ${producto.nombre}`);
     return true;
@@ -467,9 +488,34 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     refocarEscaneo();
   }
 
+  /** Saca todas las unidades de un producto, hayan entrado o no. */
   function quitarLinea(codigo: string) {
+    for (const l of enCaminoRef.current) if (l.codigo === codigo) l.anulada = true;
     setCarrito((prev) => quitarLineaDelCarrito(prev, codigo));
     refocarEscaneo();
+  }
+
+  function anularLinea() {
+    const idx = lineaSel >= 0 && lineaSel < carrito.length ? lineaSel : carrito.length - 1;
+    const codigo = ultimaLectura()?.codigo ?? carrito[idx]?.codigo_barras;
+    if (!codigo) return;
+    const linea = carrito.find((l) => l.codigo_barras === codigo);
+    quitarLinea(codigo);
+    setMensajeInfo(`Línea anulada: ${linea?.nombre ?? codigo}`);
+  }
+
+  /** Con las flechas o un clic. */
+  function elegirLinea(cual: SetStateAction<number>) {
+    superarLecturas();
+    setLineaSel(cual);
+  }
+
+  /** Se seleccionó algo: lo que se leyó antes que `hasta`, o todo, ya no se selecciona cuando entre. */
+  function superarLecturas(hasta?: Lectura) {
+    for (const l of enCaminoRef.current) {
+      if (l === hasta) return;
+      l.superada = true;
+    }
   }
 
   async function cargarProductosPorCategoria(id: number | null) {
@@ -699,7 +745,11 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     try {
       const respuesta = await window.api.ventas.registrar(payload);
       if (!respuesta.ok) {
-        const offlineCheck = await window.api.offline.verificarConexion();
+        // Si nadie contestó a tiempo ya se sabe que no: preguntarlo otra vez son
+        // cinco segundos más con el cliente esperando.
+        const offlineCheck = respuesta.codigo === SIN_RESPUESTA
+          ? { ok: true as const, data: false }
+          : await window.api.offline.verificarConexion();
         if (offlineCheck.ok && !offlineCheck.data) {
           // Se vuelve pase lo que pase: si no se pudo guardar, `guardarOffline`
           // ya dejo el aviso en rojo, y el mensaje de abajo lo taparia con uno
@@ -830,13 +880,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       tecla: 'F4',
       tono: 'peligro',
       desactivado: carrito.length === 0,
-      onClick: () => {
-        const idx = lineaSel >= 0 && lineaSel < carrito.length ? lineaSel : carrito.length - 1;
-        if (idx < 0) return;
-        const l = carrito[idx];
-        quitarLinea(l.codigo_barras);
-        setMensajeInfo(`Línea anulada: ${l.nombre}`);
-      },
+      onClick: anularLinea,
     },
   ];
 
@@ -1016,8 +1060,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
               } else if (carrito.length > 0 && codigoEscaneo === '') {
                 // Con el campo vacío y el desplegable cerrado, las flechas
                 // mueven la línea seleccionada: es sobre la que caen F3 y F4.
-                if (e.key === 'ArrowDown') { e.preventDefault(); setLineaSel((p) => Math.min(p + 1, carrito.length - 1)); return; }
-                if (e.key === 'ArrowUp') { e.preventDefault(); setLineaSel((p) => Math.max(p - 1, 0)); return; }
+                if (e.key === 'ArrowDown') { e.preventDefault(); elegirLinea((p) => Math.min(p + 1, carrito.length - 1)); return; }
+                if (e.key === 'ArrowUp') { e.preventDefault(); elegirLinea((p) => Math.max(p - 1, 0)); return; }
               }
               manejarEscaneo(e);
             }}
@@ -1125,7 +1169,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
                     return (
                       <tr
                         key={linea.codigo_barras}
-                        onClick={() => { setLineaSel(idx); refocarEscaneo(); }}
+                        onClick={() => { elegirLinea(idx); refocarEscaneo(); }}
                         className={idx === lineaSel ? 'sel' : ''}
                       >
                         <td className="num text-center text-ui-txt">{String(idx + 1).padStart(2, '0')}</td>
