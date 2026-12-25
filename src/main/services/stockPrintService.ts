@@ -9,33 +9,29 @@ import type { ProductoFaltante } from '../../shared/types/productos';
 export type { ProductoFaltante };
 
 export async function obtenerListaCompras(stockMinimo = STOCK_MINIMO): Promise<{ productos: ProductoFaltante[]; total: number }> {
-  try {
-    const supabase = obtenerClienteSupabase();
-    const { data, error } = await supabase
-      .from('productos')
-      .select('codigo_barras, nombre, stock')
-      .eq('activo', true)
-      .lt('stock', stockMinimo)
-      .order('nombre', { ascending: true });
+  const supabase = obtenerClienteSupabase();
+  const { data, error } = await supabase
+    .from('productos')
+    .select('codigo_barras, nombre, stock')
+    .eq('activo', true)
+    .lt('stock', stockMinimo)
+    .order('nombre', { ascending: true });
 
-    if (error) throw error;
+  // Que falle y no que vuelva vacía: la pantalla diría que no falta nada.
+  if (error) throw new Error(`Error al generar la lista de compras: ${error.message}`);
 
-    // El `select` de arriba pide tres columnas: la fila que vuelve tiene esa
-    // forma y no hace falta apagar el chequeo de tipos para recorrerla.
-    type FilaStock = Pick<ProductoFaltante, 'codigo_barras' | 'nombre' | 'stock'>;
-    const productos: ProductoFaltante[] = ((data ?? []) as FilaStock[]).map((p) => ({
-      codigo_barras: p.codigo_barras,
-      nombre: p.nombre,
-      stock: p.stock,
-      stock_minimo: stockMinimo,
-      cantidad_necesaria: stockMinimo - p.stock,
-    }));
+  // El `select` de arriba pide tres columnas: la fila que vuelve tiene esa
+  // forma y no hace falta apagar el chequeo de tipos para recorrerla.
+  type FilaStock = Pick<ProductoFaltante, 'codigo_barras' | 'nombre' | 'stock'>;
+  const productos: ProductoFaltante[] = ((data ?? []) as FilaStock[]).map((p) => ({
+    codigo_barras: p.codigo_barras,
+    nombre: p.nombre,
+    stock: p.stock,
+    stock_minimo: stockMinimo,
+    cantidad_necesaria: stockMinimo - p.stock,
+  }));
 
-    return { productos, total: productos.length };
-  } catch (err) {
-    log.error('[stockPrint] Error al obtener lista:', err);
-    return { productos: [], total: 0 };
-  }
+  return { productos, total: productos.length };
 }
 
 export async function imprimirListaCompras(productos: ProductoFaltante[]): Promise<boolean> {

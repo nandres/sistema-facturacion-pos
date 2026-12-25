@@ -9,6 +9,10 @@ const STOCK_LIMITE = 5;
 export default function AlertaStock(): JSX.Element {
   const [productos, setProductos] = useState<ProductoAlertaStock[]>([]);
   const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  // Aparte del otro: que la lista de compras salga bien no quiere decir que el
+  // stock se haya podido leer.
+  const [errorLista, setErrorLista] = useState<string | null>(null);
   const [generando, setGenerando] = useState<string | null>(null);
   const [imprimiendo, setImprimiendo] = useState<string | null>(null);
   const [importando, setImportando] = useState(false);
@@ -24,10 +28,13 @@ export default function AlertaStock(): JSX.Element {
 
   async function cargar() {
     setCargando(true);
+    setErrorLista(null);
     try {
       const r = await window.api.stock.critico();
       if (r.ok) setProductos(r.data);
+      setError(r.ok ? null : r.mensaje);
     } catch (err) {
+      setError('Error al cargar el stock.');
       console.error('[AlertaStock]', err);
     } finally {
       setCargando(false);
@@ -60,9 +67,13 @@ export default function AlertaStock(): JSX.Element {
 
   async function generarListaCompras() {
     setGenerandoLista(true);
+    setErrorLista(null);
     try {
       const r = await window.api.stock.listaCompras(STOCK_LIMITE);
       if (r.ok) setListaComprasProd(r.data.productos);
+      else setErrorLista(r.mensaje);
+    } catch {
+      setErrorLista('Error al generar la lista de compras.');
     } finally {
       setGenerandoLista(false);
     }
@@ -129,9 +140,12 @@ export default function AlertaStock(): JSX.Element {
     } catch { /* ignore */ }
   }
 
+  // Sin nada leído no se sabe cuánto falta: un cero diría que alcanza.
+  const sinLeer = error !== null && productos.length === 0;
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-ui-fondo text-ui-tx">
-      <TituloModulo derecha={<span className="num">{productos.length} por reponer</span>}>
+      <TituloModulo derecha={<span className="num">{sinLeer ? '—' : productos.length} por reponer</span>}>
         Control de stock
       </TituloModulo>
 
@@ -156,6 +170,9 @@ export default function AlertaStock(): JSX.Element {
         </span>
       </BarraHerramientas>
 
+      {error && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{error}</Aviso></div>}
+      {errorLista && <div className="shrink-0 px-2 pt-2"><Aviso tono="peligro">{errorLista}</Aviso></div>}
+
       {importResult && (
         <div className="shrink-0 px-2 pt-2">
           <Aviso tono={importResult.startsWith('Error') ? 'peligro' : 'ok'}>
@@ -170,7 +187,7 @@ export default function AlertaStock(): JSX.Element {
       <div className="min-h-0 flex-1 overflow-auto border-t border-ui-bdf bg-ui-sup">
         {cargando ? (
           <Vacio>Cargando…</Vacio>
-        ) : productos.length === 0 ? (
+        ) : sinLeer ? null : productos.length === 0 ? (
           <Vacio>Todos los productos tienen stock suficiente.</Vacio>
         ) : (
           <table className="ui-grilla">
