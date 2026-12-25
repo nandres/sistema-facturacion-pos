@@ -77,6 +77,11 @@ export default function App(): JSX.Element {
   const [pendientes, setPendientes] = useState(0);
   const [fallidas, setFallidas] = useState(0);
   const [verFallidas, setVerFallidas] = useState(false);
+  // Sube en cada consulta que encuentra ventas guardadas, para mandarlas de nuevo.
+  const [reintentos, setReintentos] = useState(0);
+  // Los envíos en curso. Mientras haya uno la consulta no suma otro: a una base que
+  // ya está lenta, amontonarlos la frena más.
+  const enviosRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string; changelog?: string } | null>(null);
   const [descargando, setDescargando] = useState(false);
@@ -84,13 +89,16 @@ export default function App(): JSX.Element {
   // configuración inicial hasta saber si hay conexión guardada.
   const [conexionLista, setConexionLista] = useState<boolean | null>(null);
 
-  async function checkEstado() {
+  async function checkEstado(reintentar = false) {
     try {
       const r = await window.api.offline.estado();
       if (r.ok) {
         setConectado(r.data.conectado);
         setPendientes(r.data.pendientes);
         setFallidas(r.data.fallidas);
+        if (reintentar && r.data.conectado && r.data.pendientes > 0 && enviosRef.current === 0) {
+          setReintentos((n) => n + 1);
+        }
       }
     } catch { /* ignore */ }
   }
@@ -106,7 +114,12 @@ export default function App(): JSX.Element {
     if (pendientes === 0) return;
     const conectado = await window.api.offline.verificarConexion();
     if (!conectado.ok || !conectado.data) return;
-    await window.api.offline.sincronizar();
+    enviosRef.current += 1;
+    try {
+      await window.api.offline.sincronizar();
+    } finally {
+      enviosRef.current -= 1;
+    }
     await checkEstado();
   }
 
@@ -115,7 +128,7 @@ export default function App(): JSX.Element {
     checkStock();
     checkUpdates();
     timerRef.current = setInterval(() => {
-      checkEstado();
+      checkEstado(true);
       checkStock();
     }, 30000);
 
@@ -157,12 +170,12 @@ export default function App(): JSX.Element {
     }
   }
 
-  // También cuando vuelve la conexión: con la caja abierta, la cantidad de
-  // pendientes no cambia sola, y sin esto la cola esperaba a que alguien
-  // reabriera la aplicación o encolara otra venta.
+  // También cuando vuelve la conexión, y en cada consulta mientras quede alguna:
+  // con la caja abierta, la cantidad de pendientes no cambia sola, y sin esto la
+  // cola esperaba a que alguien reabriera la aplicación o encolara otra venta.
   useEffect(() => {
     sincronizarPendientes();
-  }, [pendientes, conectado]);
+  }, [pendientes, conectado, reintentos]);
 
   // Bloqueo por inactividad. Escucha en captura y en toda la ventana, para que
   // el reloj se reinicie aunque el foco esté dentro del input de escaneo --que

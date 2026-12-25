@@ -25,11 +25,12 @@ import {
   agregarLinea, cambiarCantidadLinea, fijarCantidad, quitarLineaDelCarrito, type LineaCarrito,
 } from '../../shared/carrito/lineas';
 import { pesoDesdeGramos } from '../../shared/carrito/bascula';
-import { SIN_RESPUESTA } from '../../shared/types/api';
+import { SIN_RESPUESTA, type Resultado } from '../../shared/types/api';
 
 /** Un código escaneado que la base todavía no contestó, y lo que pasó mientras tanto. */
 interface Lectura {
   codigo: string;
+  consulta: Promise<Resultado<Producto>>;
   /** La que se tipeó para él. */
   cantidad?: number;
   /** Se anuló: cuando entre no se agrega. */
@@ -78,6 +79,10 @@ function leerNroCaja(): string {
 // Cuanto esperamos como maximo por la revalidacion de precios antes de cobrar.
 // Pasado ese tiempo se cobra igual: la caja no se frena por la red.
 const TIMEOUT_REVALIDACION_MS = 800;
+
+// El lector escribe el código tecla por tecla, a pocos milisegundos una de otra. Si
+// en este tiempo el campo no cambió, lo que hay ahí lo dejó escrito una persona.
+const PAUSA_DEL_LECTOR_MS = 100;
 
 export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendientes }: Props): JSX.Element {
   const { comercio, rucLinea } = useComercio();
@@ -150,6 +155,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   // esperan acá en vez de caer en el renglón de antes.
   const enCaminoRef = useRef<Lectura[]>([]);
   const ultimaLectura = () => enCaminoRef.current.filter((l) => !l.anulada && !l.superada).at(-1);
+  // Cuántas no entraron al carrito, sin contar las que se anularon.
+  const sinEntrarRef = useRef(0);
 
   // Venta a credito, cliente y cabecera fiscal. RUC y razon social son el
   // selector de cliente puesto arriba: cuando se elige un cliente se llenan
@@ -184,6 +191,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const inputRucRef = useRef<HTMLInputElement>(null);
   const cobrarRef = useRef(cobrar);
   cobrarRef.current = cobrar;
+  const cobrarCarritoRef = useRef(cobrarCarrito);
+  cobrarCarritoRef.current = cobrarCarrito;
   // La referencia del cobro en curso, atada a lo que se está cobrando. Un cobro
   // que falla puede haber entrado igual --se perdió la respuesta, no la venta--,
   // así que volver a cobrar lo mismo repite la referencia y la base lo reconoce.
@@ -404,11 +413,12 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     const peso = pesoPendiente;
     setPesoPendiente(null);
     let agregado = false;
-    const lectura: Lectura = { codigo };
+    let entro = false;
+    const lectura: Lectura = { codigo, consulta: window.api.productos.obtener(codigo) };
     enCaminoRef.current.push(lectura);
 
     try {
-      const respuesta = await window.api.productos.obtener(codigo);
+      const respuesta = await lectura.consulta;
       if (lectura.anulada) return;
       if (!respuesta.ok) {
         setMensajeError(respuesta.mensaje);
@@ -427,14 +437,18 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         return;
       }
       setCodigoCrearProducto(null);
+      const antes = carritoRef.current;
       // Se dibuja ya: una tecla puede caer justo ahora, y lo que hay en pantalla
       // todavía tiene seleccionado el renglón de antes.
       agregado = flushSync(() => agregarAlCarrito(producto, peso, lectura));
+      // Si había stock pero no alcanzaba, tampoco entró.
+      entro = carritoRef.current !== antes;
     } catch (err) {
       console.error('[VentaPOS.manejarEscaneo]', err);
       setMensajeError('Error al consultar el producto.');
     } finally {
       enCaminoRef.current = enCaminoRef.current.filter((l) => l !== lectura);
+      if (!entro && !lectura.anulada) sinEntrarRef.current += 1;
       // Si no se agregó nada, el peso sigue esperando su producto, salvo que
       // mientras tanto hayan apagado la báscula.
       if (!agregado && !lectura.anulada && basculaRef.current === modoBascula) setPesoPendiente((siguiente) => siguiente ?? peso);
@@ -599,18 +613,33 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     const frescos = await Promise.race([consulta, vencimiento]);
     if (frescos === null) return [];
 
-    const cambiaron: string[] = [];
-    const corregido = lineas.map((l, i) => {
-      const p = frescos[i];
-      if (!p) return l;
-      if (p.precio_venta !== l.precio_unitario) {
-        cambiaron.push(l.nombre);
-        return { ...l, precio_unitario: p.precio_venta, stock_disponible: p.stock };
-      }
-      return { ...l, stock_disponible: p.stock };
+    const deLaBase = new Map(lineas.map((l, i) => [l.codigo_barras, frescos[i]]));
+    const cambiaron = lineas.filter((l) => {
+      const p = deLaBase.get(l.codigo_barras);
+      return p && p.precio_venta !== l.precio_unitario;
     });
-    if (cambiaron.length > 0) setCarrito(corregido);
-    return cambiaron;
+    // Sobre lo que haya ahora: mientras se consultaba pudo entrar otro producto.
+    if (cambiaron.length > 0) setCarrito((prev) => prev.map((l) => {
+      const p = deLaBase.get(l.codigo_barras);
+      return p ? { ...l, precio_unitario: p.precio_venta, stock_disponible: p.stock } : l;
+    }));
+    return cambiaron.map((l) => l.nombre);
+  }
+
+  /** Espera a que la base conteste todo lo escaneado y a que el lector termine de escribir. */
+  async function terminarDeEscanear() {
+    for (;;) {
+      const porEntrar = enCaminoRef.current.filter((l) => !l.anulada);
+      const escrito = inputEscaneoRef.current?.value;
+      if (porEntrar.length > 0) {
+        await Promise.allSettled(porEntrar.map((l) => l.consulta));
+      } else if (escrito) {
+        await new Promise((seguir) => { setTimeout(seguir, PAUSA_DEL_LECTOR_MS); });
+        if (inputEscaneoRef.current?.value === escrito) return;
+      } else {
+        return;
+      }
+    }
   }
 
   /**
@@ -696,6 +725,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     // Ultimo control antes de mandar la venta: que el precio de cada linea sea
     // el que esta hoy en la base. Si alguno cambio, se corrige el carrito y no
     // se cobra: el cajero ve el total nuevo y vuelve a apretar Cobrar.
+    const sinEntrar = sinEntrarRef.current;
     const preciosCambiados = await revalidarPrecios();
     if (preciosCambiados.length > 0) {
       playError();
@@ -703,6 +733,17 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         `Cambio el precio de ${preciosCambiados.join(', ')}. Actualicé el total: confirmalo con el cliente y volvé a cobrar.`,
       );
       refocarEscaneo();
+      return;
+    }
+
+    // F12 se aprieta casi a la vez que se escanea lo último. Lo que no había entrado
+    // quedaba afuera de la venta, y al cerrar el ticket se borraba con el resto del
+    // carrito: se iba sin cobrar. Si algo no pudo entrar, su aviso queda a la vista y
+    // no se cobra; si entró, el total es otro y se empieza de nuevo.
+    await terminarDeEscanear();
+    if (sinEntrarRef.current !== sinEntrar) return;
+    if (carritoRef.current !== carrito) {
+      await cobrarCarritoRef.current();
       return;
     }
 

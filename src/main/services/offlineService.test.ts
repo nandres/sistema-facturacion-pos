@@ -68,6 +68,7 @@ const {
   sincronizarVentasPendientes, verificarConexion,
 } = await import('./offlineService');
 const storesAlImportar = [...storesCreados];
+const { VentaError } = await import('./ventaService');
 const { guardarConexion } = await import('./configService');
 
 const venta: VentaInput = {
@@ -270,6 +271,33 @@ describe('sincronizarVentasPendientes', () => {
     expect(await sincronizarVentasPendientes(registrar)).toEqual({ sincronizadas: 0, fallaron: 1 });
     expect(getVentasPendientes()).toHaveLength(0);
     expect(getVentasFallidas()[0].ultimoError).toContain('P0004');
+  });
+
+  it.each(['P0004', '22P02', '23514'])('eso es un rechazo de la venta misma (%s)', async (codigo) => {
+    guardarVentaOffline(venta);
+    conRed();
+    const registrar = vi.fn().mockRejectedValue(new VentaError(codigo, 'Error al registrar la venta.', 'motivo'));
+
+    for (let i = 0; i < 5; i++) await sincronizarVentasPendientes(registrar);
+
+    expect(getVentasPendientes()).toHaveLength(0);
+    expect(getVentasFallidas()[0].ultimoError).toContain('motivo');
+  });
+
+  // La red falló un instante, falta la sesión o la base está arrancando: la venta no
+  // tiene nada malo. Cinco de estos la mandaban a la lista de carga manual.
+  it.each(['', 'UNKNOWN', '42501', 'PGRST002', 'PGRST301', 'PGRST303'])('si el problema no es la venta (%j) no gasta intentos, ni frena a las de atrás', async (codigo) => {
+    guardarVentaOffline(venta);
+    guardarVentaOffline(venta);
+    conRed();
+    const error = new VentaError(codigo, 'Error al registrar la venta.', 'motivo');
+    const registrar = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce({}).mockRejectedValue(error);
+
+    expect((await sincronizarVentasPendientes(registrar)).sincronizadas).toBe(1);
+    for (let i = 0; i < 5; i++) await sincronizarVentasPendientes(registrar);
+
+    expect(getVentasPendientes().map((v) => v.intentos)).toEqual([0]);
+    expect(getVentasFallidas()).toHaveLength(0);
   });
 
   it('una venta rechazada no frena a las que vienen atrás', async () => {
