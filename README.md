@@ -49,7 +49,7 @@ por producto, así que el margen sale del dato real y no de un porcentaje fijo.*
 | Capa | Tecnología |
 |---|---|
 | Escritorio | Electron 44 |
-| Interfaz | React 18 + TypeScript + Tailwind |
+| Interfaz | React 19 + TypeScript + Tailwind |
 | Backend | Node.js (proceso main de Electron) |
 | Base de datos | Supabase (PostgreSQL) |
 | Empaquetado | electron-vite + electron-builder |
@@ -197,18 +197,22 @@ código y los mensajes de commit también.
 
 ## Publicar una versión
 
-El repositorio **es** el canal de actualizaciones: cada terminal instalada lee
-`version.json` de la rama principal para saber si hay algo nuevo. Publicar mal
-ese archivo no rompe nada —el actualizador exige un `sha256` válido y aborta si
-no lo tiene— pero tampoco actualiza a nadie.
+El instalador se publica en GitHub Releases. Cada caja consulta
+`version.json` en la rama principal para saber si se le ofrece una actualización.
+Se puede publicar un instalador para ensayos y mantener el aviso en la versión anterior.
 
 1. `git tag vX.Y.Z && git push origin vX.Y.Z` dispara
-   `.github/workflows/release.yml`, que construye el instalador en Windows y
-   publica un Release **en borrador**.
-2. El resumen del workflow imprime el `sha256` del `.exe`.
-3. Copiar ese hash y la URL del `.exe` a `version.json`, y publicar el Release.
-
-Hasta el paso 3, ninguna caja se entera de la versión nueva. Es a propósito.
+   `.github/workflows/release.yml`, que prueba el código, construye el
+   instalador en Windows y crea un borrador con su `sha256`.
+2. Documentá los requisitos de migración, publicá el Release y verificá
+   que el archivo descargado de la URL pública coincida con el `sha256`.
+3. Antes de ofrecer la actualización, verificá el respaldo, las migraciones
+   previas de los comercios que usan el canal y la prueba en una caja de ensayo.
+   Para la 1.2.2 seguí el orden de [En un comercio](#en-un-comercio).
+   Sin las tres primeras migraciones puede fallar el cierre de turno.
+4. Recién entonces actualizá la versión, la URL del `.exe`, el `sha256` y el
+   resumen de cambios en `version.json`. Verificá el archivo desde su URL
+   pública. Completá las migraciones posteriores en el momento indicado en la guía.
 
 > **El repositorio tiene que ser público para que el canal funcione.** El
 > actualizador pide `version.json` a `raw.githubusercontent.com` sin

@@ -89,7 +89,19 @@
   },
   "overrides": {
     "exceljs": {
-      "unzipper": "^0.12.5"
+      "unzipper": "^0.12.5",
+      "uuid": "11.1.1"
+    },
+    "app-builder-lib": {
+      "tar@7": "8.0.2",
+      "minimatch@10": "11.0.18",
+      "semver@~7.7.3": "7.8.6"
+    },
+    "node-gyp": {
+      "tar@7": "8.0.2"
+    },
+    "@electron/universal": {
+      "minimatch@9": "11.0.18"
     }
   }
 }

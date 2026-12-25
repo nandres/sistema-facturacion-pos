@@ -80,9 +80,7 @@ jobs:
       - name: Vulnerabilidades que llegan al instalador
         run: npm audit --omit=dev --audit-level=high
 
-      # La cadena de build tiene avisos conocidos que piden salto de versión
-      # mayor de Electron y electron-builder (ver AUDITORIA.md, A-09). Se
-      # informa pero no se frena, para no bloquear el desarrollo por algo que
-      # ya está registrado y planificado.
+      # La auditoría completa también cubre las herramientas de desarrollo.
+      # Es informativa. El control anterior protege las dependencias de producción.
       - name: Vulnerabilidades de la cadena de build (informativo)
         run: npm audit || true

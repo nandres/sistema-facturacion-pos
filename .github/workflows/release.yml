@@ -71,7 +71,7 @@ jobs:
           Write-Output "sha256 : $h"                          >> $env:GITHUB_STEP_SUMMARY
           Write-Output "``````"                               >> $env:GITHUB_STEP_SUMMARY
           Write-Output ""                                     >> $env:GITHUB_STEP_SUMMARY
-          Write-Output "Copiar ese sha256 a ``version.json`` en la rama principal." >> $env:GITHUB_STEP_SUMMARY
+          Write-Output "Verificar la descarga, las migraciones previas y la caja de ensayo antes de actualizar ``version.json``." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Publicar el Release
         uses: softprops/action-gh-release@v2
@@ -86,7 +86,7 @@ jobs:
             sha256 : ${{ steps.hash.outputs.sha256 }}
             ```
 
-            **Antes de publicar el borrador:** copiar ese `sha256` y la URL del
-            `.exe` a `version.json` en la rama principal. Hasta que eso pase,
-            ninguna caja se entera de esta version — que es a proposito: el
-            actualizador no ejecuta un binario que no puede verificar.
+            **Antes de instalar**, revisá el respaldo y las migraciones de la
+            [guía del comercio](https://github.com/nandres/sistema-facturacion-pos#en-un-comercio).
+            Probá el instalador en una caja de ensayo. El aviso en las cajas
+            se habilita por separado, una vez verificados los requisitos previos.
