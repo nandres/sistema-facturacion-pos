@@ -1089,6 +1089,168 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     });
   });
 
+  // Lo último se escanea y F12 se aprieta casi a la vez. La venta salía sin ese
+  // producto y al cerrar el ticket se borraba con el resto del carrito: se iba sin
+  // cobrar, y sin ningún aviso.
+  describe('F12 con algo que todavía no entró', () => {
+    const azucar: Producto = { ...yerba, codigo_barras: '7790002', nombre: 'Azúcar 1kg', precio_venta: 9000 };
+    type Consulta = ReturnType<Api['productos']['obtener']>;
+
+    /** Yerba en el carrito y el pago cargado. Lo que se escanee entra cuando se llama a `entra`. */
+    async function conPago(pago: number, cantidad = 1) {
+      const caja = await montarConVenta();
+      await escanear(caja.usuario, `*${cantidad}`);
+      await caja.usuario.type(screen.getByLabelText('Importe a cobrar con Efectivo'), `${pago}{Enter}`);
+      let contestar: (respuesta: Consulta) => void = () => {};
+      window.api.productos.obtener = () => new Promise((listo) => { contestar = listo; });
+      await caja.usuario.click(inputEscaneo());
+      return {
+        ...caja,
+        entra: (respuesta: Consulta = ok(azucar)) => act(async () => contestar(respuesta)),
+        cobrados: () => caja.registrar.mock.calls.map(([v]) => v.lineas.map((l) => [l.codigo_barras, l.cantidad])),
+      };
+    }
+
+    /** La base no contesta los precios hasta que se la suelta, y ahí dice que la yerba vale `precio`. */
+    function demorarPrecios(precio = yerba.precio_venta) {
+      const { releer } = window.api.productos;
+      let soltar = () => {};
+      window.api.productos.releer = () => new Promise((listo) => {
+        soltar = () => {
+          window.api.productos.releer = releer;
+          listo(ok({ ...yerba, precio_venta: precio }));
+        };
+      });
+      return () => act(async () => soltar());
+    }
+
+    const losDos = [[[yerba.codigo_barras, 1], [azucar.codigo_barras, 1]]];
+
+    it('si el pago alcanza, sale en la misma venta', async () => {
+      const caja = await conPago(30000);
+      await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F12}`);
+      await caja.entra();
+      await screen.findByText(/Venta registrada/);
+      expect(caja.cobrados()).toEqual(losDos);
+      expect(caja.cabecera(0)).toMatchObject({ total_pagado: 27000, monto_recibido: 30000 });
+    });
+
+    it('si no alcanza dice cuánto falta, y no registra nada', async () => {
+      const caja = await conPago(18000);
+      await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F12}`);
+      await caja.entra();
+      expect(await screen.findByText('Falta cobrar Gs. 9.000.')).toBeInTheDocument();
+      await quedan([yerba, '1'], [azucar, '1']);
+      expect(caja.cobrados()).toEqual([]);
+    });
+
+    it.each([['antes', true], ['después', false]])('vale para lo que se escanea mientras se revisan los precios, y entra %s', async (_, entraAntes) => {
+      const caja = await conPago(30000);
+      const soltarPrecios = demorarPrecios();
+      await caja.usuario.keyboard(`{F12}${azucar.codigo_barras}{Enter}`);
+      if (entraAntes) await caja.entra();
+      await soltarPrecios();
+      if (!entraAntes) await caja.entra();
+      await screen.findByText(/Venta registrada/);
+      expect(caja.cobrados()).toEqual(losDos);
+    });
+
+    // El lector escribe el código tecla por tecla, y F12 puede caer en medio. Con
+    // `usuario` irían todas pegadas: acá van con el ritmo de un lector lento.
+    it('y para lo que el lector está terminando de escribir', async () => {
+      const caja = await conPago(30000);
+      vi.useFakeTimers();
+      const pasar = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      for (const tecla of ['7', '7', '9', 'F12', '0', '0', '0', '2', 'Enter']) {
+        const campo = inputEscaneo() as HTMLInputElement;
+        if (tecla.length === 1) fireEvent.change(campo, { target: { value: campo.value + tecla } });
+        else fireEvent.keyDown(campo, { key: tecla });
+        await pasar(20);
+      }
+      await pasar(1000);
+      vi.useRealTimers();
+      await caja.entra();
+      await screen.findByText(/Venta registrada/);
+      expect(caja.cobrados()).toEqual(losDos);
+    });
+
+    it('lo que quedó escrito a mano no frena el cobro', async () => {
+      const caja = await conPago(18000);
+      await caja.usuario.keyboard('779{F12}');
+      await screen.findByText(/Venta registrada/);
+      expect(caja.cobrados()).toEqual([[[yerba.codigo_barras, 1]]]);
+    });
+
+    it.each<[string, Consulta, string]>([
+      ['no tiene stock', ok({ ...azucar, stock: 0 }), 'Sin stock: Azúcar 1kg'],
+      ['no alcanza el stock', ok(yerba), 'Stock insuficiente para Yerba Kurupí 1kg (disponible: 8).'],
+      ['no existe', ok(null as unknown as Producto), 'Nuevo producto'],
+      ['no se pudo consultar', Promise.resolve({ ok: false, codigo: 'X', mensaje: 'No se pudo leer.' }), 'No se pudo leer.'],
+    ])('si %s no cobra, y el aviso queda a la vista', async (_, respuesta, aviso) => {
+      const caja = await conPago(8 * 18000, 8);
+      await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F12}`);
+      await caja.entra(respuesta);
+      expect(await screen.findByText(aviso)).toBeInTheDocument();
+      expect(caja.cobrados()).toEqual([]);
+      await caja.usuario.keyboard('{F12}');
+      await screen.findByText(/Venta registrada/);
+      expect(caja.cobrados()).toEqual([[[yerba.codigo_barras, 8]]]);
+    });
+
+    // El producto y los precios se consultan a la vez: el rechazo puede llegar antes
+    // de que la caja se ponga a esperar lo que falta.
+    it('tampoco cobra si el rechazo llega mientras se revisan los precios', async () => {
+      const caja = await conPago(30000);
+      const soltarPrecios = demorarPrecios();
+      await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F12}`);
+      await caja.entra(ok({ ...azucar, stock: 0 }));
+      await soltarPrecios();
+      expect(await screen.findByText('Sin stock: Azúcar 1kg')).toBeInTheDocument();
+      expect(caja.cobrados()).toEqual([]);
+    });
+
+    it('lo que ya se anuló no se espera', async () => {
+      const caja = await conPago(18000);
+      await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F4}{F12}`);
+      await screen.findByText(/Venta registrada/);
+      expect(caja.cobrados()).toEqual([[[yerba.codigo_barras, 1]]]);
+    });
+
+    it('si se lo anuló mientras tanto, cobra el resto', async () => {
+      const caja = await conPago(18000);
+      await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F12}{F4}`);
+      await caja.entra();
+      await screen.findByText(/Venta registrada/);
+      expect(caja.cobrados()).toEqual([[[yerba.codigo_barras, 1]]]);
+    });
+
+    it.each<[string, (usuario: ReturnType<typeof userEvent.setup>) => Promise<void> | void]>([
+      ['se canceló la venta', async (usuario) => {
+        await usuario.keyboard('{Escape}');
+        await usuario.click(screen.getByRole('button', { name: 'Sí, cancelar' }));
+      }],
+      ['se cambió de pantalla', () => cleanup()],
+    ])('si mientras tanto %s, no cobra', async (_, irse) => {
+      const caja = await conPago(30000);
+      await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F12}`);
+      await irse(caja.usuario);
+      await caja.entra();
+      await act(async () => { await new Promise((seguir) => setTimeout(seguir, 50)); });
+      expect(caja.cobrados()).toEqual([]);
+    });
+
+    it('corregir un precio no borra lo que entró mientras se revisaban', async () => {
+      const caja = await conPago(30000);
+      const soltarPrecios = demorarPrecios(21000);
+      await caja.usuario.keyboard(`{F12}${azucar.codigo_barras}{Enter}`);
+      await caja.entra();
+      await soltarPrecios();
+      expect(await screen.findByText(/^Cambio el precio de Yerba Kurupí 1kg/)).toBeInTheDocument();
+      await quedan([yerba, '1'], [azucar, '1']);
+      expect(caja.cobrados()).toEqual([]);
+    });
+  });
+
   // F12 no pasa por el botón, que es el que se apaga mientras se procesa.
   it('F12 dos veces seguidas manda la venta una sola vez', async () => {
     const caja = await montarConVenta();

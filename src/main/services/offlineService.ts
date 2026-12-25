@@ -45,6 +45,10 @@ const TIMEOUT_VENTA = 10000;
 const TIMEOUT_VENTA_SIN_CONEXION = 3000;
 const MAX_INTENTOS = 5;
 
+// Con estos códigos la base rechaza la venta misma: lo dice la función (P0), un dato
+// que no va (22) o una regla de la tabla (23). Con cualquier otro el problema no es ella.
+const RECHAZO_DE_LA_VENTA = /^(P0|22|23)/;
+
 // Cada cuanto se refresca el catalogo local. El cache es el respaldo para
 // trabajar sin conexion: si nunca se refresca, la caja termina operando con
 // precios y stock del dia que se instalo el sistema.
@@ -352,6 +356,13 @@ export async function sincronizarVentasPendientes(registrarVentaFn: (input: Vent
       if (!(await verificarConexion())) {
         console.error('[offlineService] se cortó la conexión; la cola queda para cuando vuelva', err);
         break;
+      }
+
+      // Tampoco tiene nada malo si falta la sesión, la base está arrancando o la red
+      // falló un instante y ya volvió. Queda para el envío siguiente.
+      if (err instanceof VentaError && !RECHAZO_DE_LA_VENTA.test(err.codigo)) {
+        console.error(`[offlineService] la venta ${pendiente.idTemp} queda para el envío siguiente`, err);
+        continue;
       }
 
       pendiente.intentos++;

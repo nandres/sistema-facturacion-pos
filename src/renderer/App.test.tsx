@@ -80,14 +80,36 @@ describe('App — la cola offline', () => {
     expect(sincronizar).toHaveBeenCalledTimes(1);
   });
 
-  // Lo que la base rechaza sigue en la cola. Si se reintentara en cada consulta
-  // agotaría los cinco intentos en dos minutos y medio.
-  it('con la red estable no reintenta en cada consulta', async () => {
-    sincronizar.mockImplementation(() => ok({ sincronizadas: 0, fallaron: 0 }));
+  // Un envío puede fallar sin que cambien ni la conexión ni la cantidad: falta la
+  // sesión, la base está arrancando, la red se cortó un instante. La cola quedaba
+  // esperando a que se cobrara otra venta sin internet o se reabriera la caja.
+  it('con la red estable reintenta en cada consulta, mientras quede alguna', async () => {
+    const ningunaSale = () => ok({ sincronizadas: 0, fallaron: 0 });
+    sincronizar.mockImplementationOnce(ningunaSale).mockImplementationOnce(ningunaSale);
     pendientes = 1;
     render(<App />);
-    await avanzar(CONSULTA_MS * 10);
+    const envios: number[] = [];
+    for (const ms of [0, CONSULTA_MS, CONSULTA_MS, CONSULTA_MS, CONSULTA_MS]) {
+      await avanzar(ms);
+      envios.push(sincronizar.mock.calls.length);
+    }
+    expect(envios).toEqual([1, 2, 3, 3, 3]);
+  });
+
+  // Con la base lenta un envío puede tardar más que la consulta.
+  it('no suma otro envío mientras hay uno sin terminar', async () => {
+    let terminar = () => {};
+    sincronizar.mockImplementationOnce(() => new Promise((listo) => {
+      terminar = () => listo({ ok: true, data: { sincronizadas: 0, fallaron: 0 } });
+    }));
+    pendientes = 1;
+    render(<App />);
+    for (const ms of [0, CONSULTA_MS, CONSULTA_MS, CONSULTA_MS]) await avanzar(ms);
     expect(sincronizar).toHaveBeenCalledTimes(1);
+
+    terminar();
+    await avanzar(CONSULTA_MS);
+    expect(sincronizar).toHaveBeenCalledTimes(2);
   });
 
   it('sin nada pendiente, que vuelva la red no dispara ningún envío', async () => {
