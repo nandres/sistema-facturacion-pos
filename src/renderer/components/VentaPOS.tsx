@@ -1518,7 +1518,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
       {/* ── Pie fiscal e importes ── */}
       <div className="flex shrink-0 items-stretch border-t-2 border-ui-bdf bg-ui-barra">
-        <div className="flex items-stretch">
+        <div className="flex min-w-0 items-stretch">
           <Casillero etiqueta="Exentas" valor={basePorTasa.exentas} />
           <Casillero etiqueta="Gravadas 5%" valor={basePorTasa.cinco} />
           <Casillero etiqueta="Gravadas 10%" valor={basePorTasa.diez} />
@@ -1755,7 +1755,10 @@ function CeldaBoton({ children, onClick, titulo, peligro }: {
   );
 }
 
-/** Casillero del desglose SET/DNIT. Ancho fijo para que no baile al tipear. */
+/**
+ * Casillero del desglose SET/DNIT. Ancho fijo para que no baile al tipear; si la
+ * ventana es angosta ceden ellos (`min-w-0` en el contenedor) y no el total a pagar.
+ */
 function Casillero({ etiqueta, valor, destacado }: { etiqueta: string; valor: number; destacado?: boolean }): JSX.Element {
   return (
     <div className={`w-[126px] border-r border-ui-bd px-2 py-1 ${destacado ? 'bg-ui-sup' : ''}`}>

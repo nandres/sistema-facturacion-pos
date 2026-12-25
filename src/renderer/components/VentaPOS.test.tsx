@@ -1766,3 +1766,16 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     });
   });
 });
+
+describe('VentaPOS — el pie, con la ventana angosta', () => {
+  it('ceden ancho los casilleros de impuestos, y no el total a pagar', async () => {
+    // Con ancho fijo no entraba todo en menos de 1.102 px, y lo que salía de la
+    // pantalla era el total: a 1024, «187.500» se leía «187.5». jsdom no mide
+    // anchos, así que esto cuida quién cede; que el total entre se ve en un navegador.
+    montar();
+    const casilleros = (await screen.findByText('Exentas')).parentElement!.parentElement!;
+    expect(within(casilleros).getByText('Total IVA')).toBeInTheDocument();
+    expect(casilleros).toHaveClass('min-w-0');
+    for (const casillero of casilleros.children) expect(casillero).not.toHaveClass('shrink-0');
+  });
+});
