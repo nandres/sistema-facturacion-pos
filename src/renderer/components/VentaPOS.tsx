@@ -12,7 +12,7 @@ import {
   TituloModulo, Vacio, type Operacion,
 } from '../ui';
 import type { ReactNode } from 'react';
-import { determinarTipoPago } from '../../shared/calculos/pagos';
+import { determinarTipoPago, sumarPagos } from '../../shared/calculos/pagos';
 import { precioCobrado } from '../../shared/calculos/fiscal';
 import { creditoDisponible, buscarPorNombre } from '../../shared/clientes/fiado';
 import { useFiado, type CondicionVenta } from '../hooks/useFiado';
@@ -200,6 +200,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   cobrarRef.current = cobrar;
   const cobrarCarritoRef = useRef(cobrarCarrito);
   cobrarCarritoRef.current = cobrarCarrito;
+  const cambiarConLaRetenidaRef = useRef(cambiarConLaRetenida);
+  cambiarConLaRetenidaRef.current = cambiarConLaRetenida;
   const guardarCopiaRef = useRef(guardarCopia);
   guardarCopiaRef.current = guardarCopia;
   // La referencia del cobro en curso, atada a lo que se está cobrando. Un cobro
@@ -261,13 +263,11 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     setVentaRetenida(venta);
   }
 
-  function guardarCopia() {
+  function guardarCopia(venta: VentaRetenida = { carrito: carritoRef.current, pagos, intento: intentoRef.current }) {
     window.api.carrito.guardar({
-      carrito: carritoRef.current,
-      montoRecibido: montoRecibido,
-      pagos: pagos,
+      ...venta,
+      montoRecibido: sumarPagos(venta.pagos),
       timestamp: Date.now(),
-      intento: intentoRef.current,
       retenida: retenidaRef.current,
     });
   }
@@ -326,19 +326,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
     // Retener / recuperar la venta en curso.
     F7: () => {
-      if (cobrando || cobradaRef.current) return;
-      if (ventaRetenida) {
-        setCarrito(ventaRetenida.carrito);
-        setPagos(ventaRetenida.pagos);
-        intentoRef.current = ventaRetenida.intento;
-        apartar(null);
-        setMensajeInfo('Venta retenida recuperada.');
-        return;
-      }
-      if (carrito.length === 0) return false;
-      apartar({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
-      resetearCarritoSinMsg();
-      setMensajeInfo('Venta retenida. Presione F7 para recuperarla.');
+      if (!ventaRetenida && carrito.length === 0 && !ultimaLectura()) return false;
+      void retener('Venta retenida. Presione F7 para recuperarla.');
     },
 
     // Escape cierra de a una capa, de la mas superficial a la mas profunda.
@@ -610,6 +599,41 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
 
   function resetearCarritoSinMsg() {
     resetear(false);
+  }
+
+  // F7 y el botón. Lo escaneado que todavía no entró es de la venta que está en
+  // pantalla: se lo espera, como al cobrar. Y con el mismo candado, para que mientras
+  // tanto no se cobre ni se cambie otra vez.
+  async function retener(aviso: string) {
+    if (cobradaRef.current) return;
+    await unaALaVez(async () => {
+      const sinEntrar = sinEntrarRef.current;
+      await terminarDeEscanear();
+      if (sinEntrarRef.current !== sinEntrar) return;
+      cambiarConLaRetenidaRef.current(aviso);
+      refocarEscaneo();
+    });
+  }
+
+  /** Aparta la venta empezada y trae la retenida, según cuáles haya. */
+  function cambiarConLaRetenida(aviso: string) {
+    const empezada = carrito.length > 0
+      ? { carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current }
+      : null;
+    apartar(empezada);
+    // Se va también el cliente: con el suyo, la que vuelve quedaba fiada a otro.
+    if (empezada) {
+      resetearCarritoSinMsg();
+      setMensajeInfo(aviso);
+    }
+    if (!ventaRetenida) return;
+    setCarrito(ventaRetenida.carrito);
+    setPagos(ventaRetenida.pagos);
+    intentoRef.current = ventaRetenida.intento;
+    guardarCopia(ventaRetenida);
+    setMensajeInfo(empezada
+      ? 'Venta retenida recuperada. La otra quedó retenida: F7 para traerla.'
+      : 'Venta retenida recuperada.');
   }
 
   // Relee de la base los productos del carrito y corrige precio y stock si
@@ -925,20 +949,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       tecla: 'F7',
       tono: ventaRetenida ? 'alerta' : undefined,
       desactivado: cobrando || datosTicketPreview !== null || (!ventaRetenida && carrito.length === 0),
-      onClick: () => {
-        if (ventaRetenida) {
-          setCarrito(ventaRetenida.carrito);
-          setPagos(ventaRetenida.pagos);
-          intentoRef.current = ventaRetenida.intento;
-          apartar(null);
-          setMensajeInfo('Venta retenida recuperada.');
-        } else {
-          apartar({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
-          resetearCarritoSinMsg();
-          setMensajeInfo('Venta retenida. F7 para recuperarla.');
-        }
-        refocarEscaneo();
-      },
+      onClick: () => { void retener('Venta retenida. F7 para recuperarla.'); },
     },
     {
       etiqueta: 'Importe exacto',
