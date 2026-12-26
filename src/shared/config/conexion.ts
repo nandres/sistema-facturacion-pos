@@ -62,16 +62,22 @@ export function urlValida(url: string): boolean {
   }
 }
 
+// Después del prefijo llevan 31 caracteres. Con menos, la selección se cortó.
+const CLAVE_NUEVA = /^sb_(secret|publishable)_[\w-]{31,}$/;
+
 /**
- * Las claves de Supabase son JWT: tres partes separadas por punto.
+ * Hay dos clases de claves de Supabase, y valen las dos:
  *
- * No se verifica la firma --para eso habría que conocer el secreto del
- * proyecto-- pero la forma alcanza para atajar el error real: pegar la URL en
- * el campo de la clave, o pegar media clave.
+ *  - Las nuevas: `sb_secret_…` y `sb_publishable_…`.
+ *  - Las viejas, `service_role` y `anon`: un JWT, tres partes separadas por
+ *    punto. Supabase las retira en 2027; hasta entonces las cajas las usan.
+ *
+ * No se prueban contra el proyecto, pero la forma alcanza para atajar el error
+ * real: pegar la URL en el campo de la clave, o pegar media clave.
  */
 export function claveValida(clave: string): boolean {
   const limpia = clave.trim();
-  return limpia.split('.').length === 3 && limpia.length > 40;
+  return CLAVE_NUEVA.test(limpia) || (limpia.split('.').length === 3 && limpia.length > 40);
 }
 
 /** Los últimos caracteres, para que la pantalla diga cuál está cargada. */

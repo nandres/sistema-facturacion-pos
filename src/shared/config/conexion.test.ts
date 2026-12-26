@@ -36,8 +36,21 @@ describe('claveValida', () => {
   // Un JWT de Supabase: tres partes separadas por punto y bastante largo.
   const jwt = `${'a'.repeat(20)}.${'b'.repeat(40)}.${'c'.repeat(20)}`;
 
+  // Una de las nuevas, sin el prefijo.
+  const nueva = `${'a'.repeat(22)}_${'b'.repeat(8)}`;
+
   it('acepta una clave con forma de JWT', () => {
     expect(claveValida(jwt)).toBe(true);
+  });
+
+  it('acepta las claves nuevas: sin esto la caja se queda sin base cuando Supabase retire las viejas', () => {
+    expect(claveValida(`sb_secret_${nueva}`)).toBe(true);
+    expect(claveValida(` sb_publishable_${nueva} `)).toBe(true);
+  });
+
+  it('rechaza una clave nueva cortada, aunque le falte un solo carácter', () => {
+    expect(claveValida(`sb_secret_${nueva.slice(1)}`)).toBe(false);
+    expect(claveValida(`secret_${nueva}`)).toBe(false);
   });
 
   it('rechaza una URL pegada en el campo de la clave', () => {
