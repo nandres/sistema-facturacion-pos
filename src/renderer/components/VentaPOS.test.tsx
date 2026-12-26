@@ -72,6 +72,10 @@ function montar(productos: Producto[] = [yerba]) {
 /** El input de escaneo, que es el que nunca puede perder el foco. */
 const inputEscaneo = () => document.getElementById('escaneo') as HTMLInputElement;
 
+/** Un botón de «Operaciones»: con una venta retenida, «Recuperar» está también en el pie del panel. */
+const operacion = (nombre: RegExp) =>
+  within(screen.getByText('Operaciones').closest<HTMLElement>('.ui-caja')!).getByRole('button', { name: nombre });
+
 /** Escanea como lo hace el lector USB: escribe el código y manda Enter. */
 async function escanear(usuario: ReturnType<typeof userEvent.setup>, codigo: string) {
   await usuario.type(inputEscaneo(), `${codigo}{Enter}`);
@@ -1141,7 +1145,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     caja.registrar.mockImplementationOnce(falla);
     const apretar = (conLaTecla: boolean, boton: RegExp) => (conLaTecla
       ? caja.usuario.keyboard('{F7}')
-      : caja.usuario.click(screen.getByRole('button', { name: boton })));
+      : caja.usuario.click(operacion(boton)));
 
     await caja.pagarJusto();
     await caja.cobrar();
@@ -1790,7 +1794,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     describe('con una venta retenida', () => {
       const conF7 = (caja: { usuario: ReturnType<typeof userEvent.setup> }) => caja.usuario.keyboard('{F7}');
       const conElBoton = (caja: { usuario: ReturnType<typeof userEvent.setup> }) =>
-        caja.usuario.click(screen.getByRole('button', { name: /^(Retener|Recuperar)/ }));
+        caja.usuario.click(operacion(/^(Retener|Recuperar)/));
 
       it.each([
         ['F7', conF7],
@@ -1806,7 +1810,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
         cleanup();
 
         const despues = await montarConVenta({ copia });
-        await screen.findByRole('button', { name: /^Recuperar/ });
+        await waitFor(() => operacion(/^Recuperar/));
         expect(lineasConCodigo('7790001')).toBe(0);
         await apretar(despues);
         await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
@@ -1834,6 +1838,21 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
         expect(caja.copia()).toMatchObject({ carrito: [], retenida });
       });
 
+      it('con el ticket de otra abierto no se la trae: ni desde «Operaciones» ni desde el pie', async () => {
+        const caja = await montarConVenta();
+        await conF7(caja);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        await escanear(caja.usuario, '7790001');
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        await caja.pagarJusto();
+        await caja.cobrar();
+        await screen.findByText(/Venta registrada/);
+
+        const botones = screen.getAllByRole('button', { name: /^Recuperar/ });
+        expect(botones).toHaveLength(2);
+        for (const boton of botones) expect(boton).toBeDisabled();
+      });
+
       it('vuelven las dos: la que estaba en curso y la retenida', async () => {
         const antes = await montarConVenta();
         await conF7(antes);
@@ -1847,7 +1866,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
         await montarConVenta({ copia });
 
         expect(lineasConCodigo('7790001')).toBe(1);
-        expect(await screen.findByRole('button', { name: /^Recuperar/ })).toBeEnabled();
+        await waitFor(() => expect(operacion(/^Recuperar/)).toBeEnabled());
       });
 
       // En los dos lados se cobraría dos veces, y en ninguno se perdería.
@@ -1897,7 +1916,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
           await enPantalla(1, 0);
           // La copia, en el momento: si se corta la luz ahora, vuelven las dos.
           expect(caja.copia()).toMatchObject({ ...deYerba, retenida: deAzucar });
-          expect(screen.getByRole('button', { name: /^Recuperar/ })).toBeEnabled();
+          expect(operacion(/^Recuperar/)).toBeEnabled();
           expect(inputEscaneo()).toHaveFocus();
 
           await apretar(caja);
@@ -1941,7 +1960,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
             const caja = await conDemora();
             await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F7}`);
             await caja.entra();
-            await screen.findByRole('button', { name: /^Recuperar/ });
+            await waitFor(() => operacion(/^Recuperar/));
 
             await enPantalla(0, 0);
             expect(caja.copia().retenida!.carrito.map((l) => l.codigo_barras)).toEqual([yerba.codigo_barras, azucar.codigo_barras]);
@@ -1953,7 +1972,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
             await caja.usuario.click(inputEscaneo());
             await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F7}{F7}{F12}`);
             await caja.entra();
-            await screen.findByRole('button', { name: /^Recuperar/ });
+            await waitFor(() => operacion(/^Recuperar/));
 
             await enPantalla(0, 0);
             expect(caja.registrar).not.toHaveBeenCalled();
@@ -2059,5 +2078,71 @@ describe('VentaPOS — el panel de cobro, con la ventana baja', () => {
     const cobro = (await screen.findByRole('button', { name: 'Agregar pago' })).closest('.ui-caja')!;
     expect(seDesplaza(cobro)).toBe(true);
     expect(cobro).toHaveClass('[@media(max-height:983px)]:order-first');
+  });
+
+  // «Recuperar» estaba solo en «Operaciones», que al contado queda abajo de todo: con
+  // la ventana a 800 no se veía, y nada recordaba que había una venta esperando.
+  describe('con una venta retenida', () => {
+    const delPie = () => within(screen.getByRole('button', { name: /^Cancelar venta/ }).parentElement!)
+      .queryByRole('button', { name: 'Recuperar F7' });
+
+    async function conUnaRetenida() {
+      montar();
+      const usuario = userEvent.setup();
+      await escanear(usuario, '7790001');
+      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+      expect(delPie()).not.toBeInTheDocument();
+      await usuario.keyboard('{F7}');
+      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+      return usuario;
+    }
+
+    it('«Recuperar» queda fijo al lado de «Cancelar venta», y la trae', async () => {
+      const usuario = await conUnaRetenida();
+      const recuperar = delPie()!;
+      expect(recuperar).toBeEnabled();
+      expect(seDesplaza(recuperar)).toBe(false);
+      // Con la ventana alta ya se ve el de «Operaciones».
+      expect(recuperar).toHaveClass('[@media(min-height:984px)]:!hidden');
+
+      await usuario.click(recuperar);
+
+      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+      expect(delPie()).not.toBeInTheDocument();
+      await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+    });
+
+    it('con más de un pago el panel se alarga, y hace falta hasta en una ventana más alta', async () => {
+      const usuario = await conUnaRetenida();
+      await escanear(usuario, '7790001');
+      for (let i = 0; i < 2; i++) {
+        await usuario.click(screen.getByRole('button', { name: '20.000' }));
+        await usuario.click(screen.getByRole('button', { name: 'Agregar pago' }));
+      }
+
+      expect(delPie()).toHaveClass('[@media(min-height:1120px)]:!hidden');
+      expect(delPie()).not.toHaveClass('[@media(min-height:984px)]:!hidden');
+    });
+
+    it('con otra venta empezada las cambia, y sigue ahí para traer la otra', async () => {
+      const usuario = await conUnaRetenida();
+      await escanear(usuario, '7790001');
+      await escanear(usuario, '7790001');
+      await quedan([yerba, '2']);
+
+      await usuario.click(delPie()!);
+      await quedan([yerba, '1']);
+      await usuario.click(delPie()!);
+
+      await quedan([yerba, '2']);
+    });
+
+    it('a crédito no hace falta: ahí se ve el de «Operaciones»', async () => {
+      const usuario = await conUnaRetenida();
+      await usuario.click(screen.getByText('Crédito', { selector: 'button' }));
+
+      expect(delPie()).not.toBeInTheDocument();
+      expect(operacion(/^Recuperar/)).toBeEnabled();
+    });
   });
 });

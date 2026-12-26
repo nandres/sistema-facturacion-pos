@@ -16,6 +16,7 @@ import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup, act, fireEvent, screen, within } from '@testing-library/react';
 import App from './App';
+import type { CarritoGuardado } from '../shared/types/ventas';
 
 const ok = <T,>(data: T) => Promise.resolve({ ok: true as const, data });
 
@@ -28,6 +29,29 @@ const CONSULTA_MS = 30_000;
 
 const avanzar = (ms: number) =>
   act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+/** Lo que hace falta para entrar y llegar al menú. */
+const sesion = {
+  usuarios: {
+    autenticar: () => ok({ id_usuario: 1, nombre_empleado: 'Ana', rol: 'admin' }),
+    cerrarSesion: () => ok(null),
+  },
+  caja: { arqueoAbierto: () => ok(null) },
+  ventas: { vendidoHoy: () => ok(0) },
+};
+
+async function entrar() {
+  fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'ANA' } });
+  fireEvent.change(document.getElementById('login-pass')!, { target: { value: 'clave' } });
+  fireEvent.submit(screen.getByLabelText('Usuario').closest('form')!);
+  await avanzar(0);
+}
+
+async function abrirYEntrar() {
+  render(<App />);
+  await avanzar(0);
+  await entrar();
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -139,29 +163,8 @@ describe('App — el stock bajo mínimo', () => {
 
   beforeEach(() => {
     critico.mockReset().mockResolvedValue(faltan(0));
-    Object.assign(window.api, {
-      stock: { critico },
-      usuarios: {
-        autenticar: () => ok({ id_usuario: 1, nombre_empleado: 'Ana', rol: 'admin' }),
-        cerrarSesion: () => ok(null),
-      },
-      caja: { arqueoAbierto: () => ok(null) },
-      ventas: { vendidoHoy: () => ok(0) },
-    });
+    Object.assign(window.api, sesion, { stock: { critico } });
   });
-
-  async function entrar() {
-    fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'ANA' } });
-    fireEvent.change(document.getElementById('login-pass')!, { target: { value: 'clave' } });
-    fireEvent.submit(screen.getByLabelText('Usuario').closest('form')!);
-    await avanzar(0);
-  }
-
-  async function abrirYEntrar() {
-    render(<App />);
-    await avanzar(0);
-    await entrar();
-  }
 
   const recuadro = () => within(screen.getByText('Stock bajo mínimo').closest<HTMLElement>('.ui-caja')!);
 
@@ -262,5 +265,41 @@ describe('App — el stock bajo mínimo', () => {
     pendientesDeFallar[0]();
     await avanzar(0);
     expect(recuadro().getByText(ERROR)).toBeInTheDocument();
+  });
+});
+
+// Decía siempre «Retener venta», también con una esperando para volver.
+describe('App — la barra de teclas de la caja', () => {
+  const copia: CarritoGuardado = {
+    carrito: [],
+    montoRecibido: 0,
+    pagos: [],
+    timestamp: 1,
+    retenida: {
+      carrito: [{ codigo_barras: '7790001', nombre: 'Yerba Kurupí 1kg', precio_unitario: 18000, cantidad: 1, stock_disponible: 8, iva: 10 }],
+      pagos: [],
+      intento: null,
+    },
+  };
+  const barra = () => within(document.querySelector<HTMLElement>('.ui-barra-pie')!);
+  const F7 = () => barra().getByText('F7').parentElement;
+
+  it('con una venta retenida F7 dice «Recuperar», y al traerla vuelve a decir «Retener venta»', async () => {
+    Object.assign(window.api, sesion, {
+      carrito: { recuperar: () => ok(copia), guardar: () => ok(null) },
+      envases: { listar: () => ok([]) },
+      categorias: { listar: () => ok([]) },
+      clientes: { listar: () => ok([]) },
+      config: { ...window.api.config, listarImpresoras: () => ok({ impresoras: [], actual: null }) },
+    });
+    await abrirYEntrar();
+    fireEvent.keyDown(window, { key: 'F1', ctrlKey: true });
+    await avanzar(0);
+    expect(F7()).toHaveTextContent('Recuperar');
+
+    fireEvent.keyDown(window, { key: 'F7' });
+    await avanzar(0);
+    expect(screen.getByText('7790001')).toBeInTheDocument();
+    expect(F7()).toHaveTextContent('Retener venta');
   });
 });
