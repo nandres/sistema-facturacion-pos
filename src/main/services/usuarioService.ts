@@ -9,6 +9,29 @@ export interface Usuario {
 }
 
 /**
+ * El ingreso a la caja: quién es, y si sigue activo.
+ *
+ * `usuarios.activo` se apaga en la base cuando alguien deja de trabajar.
+ * Ninguno de los dos caminos de `identificar` lo mira, así que con su clave de
+ * siempre entraba igual.
+ */
+export async function autenticar(nombre: string, password: string): Promise<Usuario | null> {
+  const usuario = await identificar(nombre, password);
+  if (!usuario) return null;
+
+  const { data, error } = await obtenerClienteSupabase()
+    .from('usuarios').select('activo').eq('id_usuario', usuario.id_usuario).maybeSingle();
+  if (data?.activo) return usuario;
+
+  // La sesión de Supabase Auth ya se abrió: sin esto la caja seguiría con ella.
+  await cerrarSesion();
+  if (error) throw error;
+  // Que no haya fila es lo mismo: a un cajero inactivo la política
+  // `leer_usuarios` no le muestra ni la suya.
+  throw new Error('Este usuario está inactivo. Consultá con el administrador.');
+}
+
+/**
  * Login del cajero. Intenta el camino nuevo y cae al viejo si no prospera.
  *
  * 1. **Supabase Auth.** Si entra, la caja pasa a operar con el token de ese
@@ -22,7 +45,7 @@ export interface Usuario {
  * o un problema con Supabase Auth no impiden abrir el local. Se saca cuando el
  * camino nuevo esté probado en el mostrador.
  */
-export async function autenticar(nombre: string, password: string): Promise<Usuario | null> {
+async function identificar(nombre: string, password: string): Promise<Usuario | null> {
   const porAuth = await iniciarSesion(nombre, password);
   if (porAuth) {
     return {
