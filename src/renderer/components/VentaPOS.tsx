@@ -47,6 +47,8 @@ interface Props {
   conectado: boolean;
   /** Ventas guardadas localmente esperando sincronizacion. */
   pendientes: number;
+  /** Avisa si hay una venta retenida: la barra de teclas la dibuja App. */
+  onRetenida?: (hay: boolean) => void;
 }
 
 /**
@@ -85,7 +87,7 @@ const TIMEOUT_REVALIDACION_MS = 800;
 // en este tiempo el campo no cambió, lo que hay ahí lo dejó escrito una persona.
 const PAUSA_DEL_LECTOR_MS = 100;
 
-export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendientes }: Props): JSX.Element {
+export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendientes, onRetenida }: Props): JSX.Element {
   const { comercio, rucLinea } = useComercio();
   // El carrito y todo lo que se deduce de el. Total, IVA y bases salen los tres
   // de fiscal.ts, de la misma definicion de «cuanto se cobra por esta linea»:
@@ -262,6 +264,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     retenidaRef.current = venta;
     setVentaRetenida(venta);
   }
+
+  useEffect(() => { onRetenida?.(ventaRetenida !== null); }, [ventaRetenida, onRetenida]);
 
   function guardarCopia(venta: VentaRetenida = { carrito: carritoRef.current, pagos, intento: intentoRef.current }) {
     window.api.carrito.guardar({
@@ -924,6 +928,15 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const hayCliente = razonSocial.trim() !== '' || rucCliente.trim() !== '';
   const clienteCredito = clienteSeleccionado;
   const dispCredito = clienteCredito ? creditoDisponible(clienteCredito) : 0;
+  const panelLargo = clienteCredito !== undefined || pagos.length > 1 || descuentoTotal > 0;
+
+  const opRetener: Operacion = {
+    etiqueta: ventaRetenida ? 'Recuperar' : 'Retener',
+    tecla: 'F7',
+    tono: ventaRetenida ? 'alerta' : undefined,
+    desactivado: cobrando || datosTicketPreview !== null || (!ventaRetenida && carrito.length === 0),
+    onClick: () => { void retener('Venta retenida. F7 para recuperarla.'); },
+  };
 
   const operaciones: Operacion[] = [
     {
@@ -944,13 +957,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       desactivado: categorias.length === 0,
     },
     { etiqueta: 'Productos', onClick: () => setEditorAbierto(true) },
-    {
-      etiqueta: ventaRetenida ? 'Recuperar' : 'Retener',
-      tecla: 'F7',
-      tono: ventaRetenida ? 'alerta' : undefined,
-      desactivado: cobrando || datosTicketPreview !== null || (!ventaRetenida && carrito.length === 0),
-      onClick: () => { void retener('Venta retenida. F7 para recuperarla.'); },
-    },
+    opRetener,
     {
       etiqueta: 'Importe exacto',
       desactivado: procesando || total <= 0 || modoFiado,
@@ -1548,14 +1555,31 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
             >
               {procesando ? 'PROCESANDO…' : <>COBRAR <Tecla>F12</Tecla></>}
             </button>
-            <button
-              type="button"
-              onClick={() => { if (carrito.length > 0) setConfirmandoCancelar(true); else resetearCarrito(); }}
-              disabled={procesando}
-              className="ui-boton"
-            >
-              Cancelar venta <Tecla>ESC</Tecla>
-            </button>
+            {/* Uno arriba del otro miden lo mismo que «Cobrar»: el pie no crece. */}
+            <div className="flex shrink-0 gap-1 [@media(max-height:767px)]:flex-col [@media(max-height:767px)]:gap-0.5">
+              {/* El de «Operaciones» queda tapado al contado: con la ventana a menos de 984 px, o
+                  de 1120 si algo alarga el panel. */}
+              {ventaRetenida && !modoFiado && (
+                <button
+                  type="button"
+                  onClick={opRetener.onClick}
+                  disabled={opRetener.desactivado}
+                  className={`ui-boton flex-1 enabled:!text-ui-ale [@media(max-height:767px)]:!min-h-[22px] ${
+                    panelLargo ? '[@media(min-height:1120px)]:!hidden' : '[@media(min-height:984px)]:!hidden'
+                  }`}
+                >
+                  {opRetener.etiqueta} <Tecla>{opRetener.tecla}</Tecla>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { if (carrito.length > 0) setConfirmandoCancelar(true); else resetearCarrito(); }}
+                disabled={procesando}
+                className="ui-boton flex-1 [@media(max-height:767px)]:!min-h-[22px]"
+              >
+                Cancelar venta <Tecla>ESC</Tecla>
+              </button>
+            </div>
           </div>
         </aside>
       </div>

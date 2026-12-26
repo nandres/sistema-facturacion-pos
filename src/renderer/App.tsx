@@ -59,6 +59,9 @@ const ATAJOS_CAJA: Atajo[] = [
   { tecla: 'Ctrl+F4', accion: 'Menú', tenue: true },
 ];
 
+// Con una venta retenida, F7 la trae.
+const ATAJOS_CAJA_CON_RETENIDA = ATAJOS_CAJA.map((a) => (a.tecla === 'F7' ? { ...a, accion: 'Recuperar' } : a));
+
 // Fuera de la caja sólo queda la navegación: cada módulo pone lo suyo en su
 // propia barra de herramientas, no en el pie.
 const ATAJOS_GENERAL: Atajo[] = [
@@ -72,6 +75,7 @@ export default function App(): JSX.Element {
   const { tema, toggle: toggleTema } = useTema();
   const [usuario, setUsuario] = useState<UsuarioSesion | null>(null);
   const [pantalla, setPantalla] = useState<Pantalla>('caja');
+  const [hayRetenida, setHayRetenida] = useState(false);
   // null mientras no se sepa: un cero diría que no falta nada.
   const [stockCritico, setStockCritico] = useState<number | null>(null);
   const [errorStock, setErrorStock] = useState<string | null>(null);
@@ -311,7 +315,8 @@ export default function App(): JSX.Element {
     .map((m) => ({ ...m, items: m.items.filter((i) => !i.pantalla || visible(i.pantalla)) }))
     .filter((m) => m.items.length > 0);
 
-  const atajos = pantallaEfectiva === 'caja' ? ATAJOS_CAJA : ATAJOS_GENERAL;
+  const atajosCaja = hayRetenida ? ATAJOS_CAJA_CON_RETENIDA : ATAJOS_CAJA;
+  const atajos = pantallaEfectiva === 'caja' ? atajosCaja : ATAJOS_GENERAL;
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-ui-fondo text-ui-tx">
@@ -380,6 +385,7 @@ export default function App(): JSX.Element {
             nombreCajero={usuario.nombre_empleado}
             conectado={conectado}
             pendientes={pendientes}
+            onRetenida={setHayRetenida}
           />
         )}
         {pantallaEfectiva === 'historial' && <HistorialVentas idUsuario={usuario.id_usuario} rol={usuario.rol} />}
