@@ -10,6 +10,9 @@
 # psql viene con la instalacion de PostgreSQL, esta firmado, y hace el mismo
 # trabajo: aplicar SQL contra la base.
 #
+# Y aunque el CLI funcione, `db push` va por numero: encenderia el ingreso
+# nuevo (20261221000002) antes de instalar la version que lo sabe usar.
+#
 # OJO, UNA DIFERENCIA QUE IMPORTA:
 #
 # `supabase db push` ademas anota cada migracion en la tabla
@@ -65,39 +68,26 @@ Write-Host ''
 Write-Host "Usuario : $usuario" -ForegroundColor DarkGray
 Write-Host "Destino : $destino" -ForegroundColor DarkGray
 
-# Solo las que faltan. Las 21 anteriores ya estan en la base: el sistema
-# funciona con ellas.
-# Las 7 de agosto ya se aplicaron el 2026-08-29. Quedan comentadas en vez de
-# borradas para que se vea que el orden no cambio; son idempotentes salvo los
-# ALTER TABLE de 20260828000001, asi que no conviene repetirlas.
+# Solo las tres que van ANTES de instalar la version nueva, con las cajas
+# todavia en 1.1.0, que pueden seguir vendiendo. Enseguida despues se instala.
+#
+# Las anteriores son de la 1.1.0 o de antes y ya no estan en esta lista. Si a la
+# base le falta una de las que estas necesitan, la migracion corta con "Falta
+# aplicar ..." y no cambia nada.
 $migraciones = @(
-    # '20260827000001_cerrar_caja_movimientos.sql',      # aplicada
-    # '20260827000002_blindar_funciones_auth.sql',       # aplicada
-    # '20260828000001_pagos_en_transaccion_y_arqueo.sql',# aplicada
-    # '20260828000002_fiado_transaccional.sql',          # aplicada
-    # '20260828000003_anular_venta_revierte_fiado.sql',  # aplicada
-    # '20260828000004_crear_devolucion.sql',             # aplicada
-    # '20260828000005_registrar_compra.sql',             # aplicada
-    # '20260829000001_cerrar_anon_y_rls.sql',            # aplicada
-    '20260829000002_auth_migrar_usuarios.sql',
-    '20260829000003_rls_por_rol.sql',
-    '20260901000001_venta_idempotente.sql',
-    '20260902000001_crypt_calificado.sql'
+    '20261222000001_venta_offline_completa.sql',
+    '20261223000001_arqueo_descuenta_vuelto.sql',
+    '20261224000001_devoluciones_en_el_arqueo.sql'
 )
 
-# OJO CON EL ORDEN, Y CON LA ULTIMA:
+# NO SUMAR ACA LAS DOS QUE QUEDAN, aunque su numero sea mas bajo:
 #
-# `20260902000001_crypt_calificado.sql` arregla el login, que quedo roto el
-# 29-08: `20260827000002` fijo `search_path = public, pg_temp` en
-# `verificar_usuario`, y pgcrypto vive en el schema `extensions`, asi que la
-# funcion dejo de encontrar `crypt`. Sintoma: 42883 al intentar entrar.
+#     20261221000001_permisos_de_sesion.sql
+#     20261221000002_auth_columnas_token.sql
 #
-# Esa migracion detecta sola si `20260829000002` esta aplicada, para saber cual
-# de las dos versiones de `crear_usuario` tiene que reescribir. Por eso va
-# DESPUES de ella en esta lista y no antes.
-#
-# Si el login es lo unico que te urge, se puede aplicar sola: no depende de
-# ninguna de las anteriores.
+# Van al final, con todas las cajas en la version nueva y el local cerrado: la
+# segunda enciende el ingreso nuevo. El orden completo esta en el README, en
+# "En un comercio".
 
 $dirMigraciones = Join-Path $PSScriptRoot '..\supabase\migrations'
 
@@ -112,13 +102,19 @@ Write-Host ''
 $sec = Read-Host 'Contrasena de la base (usuario postgres)' -AsSecureString
 $env:PGPASSWORD = [System.Net.NetworkCredential]::new('', $sec).Password
 
+# Los archivos estan en UTF-8, pero en una consola psql supone que vienen en la
+# codificacion de Windows y guarda las tildes rotas. No es solo como se ve: las
+# fiadas se buscan por su concepto, que lleva tilde, y anular una de antes no
+# bajaria la deuda del cliente.
+$env:PGCLIENTENCODING = 'UTF8'
+
 # Probar la conexion antes de tocar nada: si la contrasena esta mal, que se
 # sepa en dos segundos y no a la mitad de una migracion.
 Write-Host ''
 Write-Host 'Probando la conexion...' -ForegroundColor DarkGray
 $prueba = & $psql $conn -tAc 'SELECT 1' 2>&1
 if ($LASTEXITCODE -ne 0) {
-    Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+    Remove-Item Env:PGPASSWORD, Env:PGCLIENTENCODING -ErrorAction SilentlyContinue
     Write-Host ''
     Write-Host 'No se pudo conectar. No se aplico ninguna migracion.' -ForegroundColor Red
     Write-Host ''
@@ -176,7 +172,7 @@ try {
     }
 }
 finally {
-    Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+    Remove-Item Env:PGPASSWORD, Env:PGCLIENTENCODING -ErrorAction SilentlyContinue
 }
 
 Write-Host ''
@@ -184,7 +180,6 @@ if ($aplicadas -eq $migraciones.Count) {
     Write-Host "Listo: $aplicadas de $($migraciones.Count) aplicadas." -ForegroundColor Green
 } else {
     Write-Host "Aplicadas $aplicadas de $($migraciones.Count)." -ForegroundColor Yellow
-    Write-Host 'Corregi el error y volve a correr el script: sacando de la lista las' -ForegroundColor Yellow
-    Write-Host 'que ya pasaron, o dejandolas (las que son CREATE OR REPLACE se pueden' -ForegroundColor Yellow
-    Write-Host 'repetir sin problema; las que hacen ALTER TABLE, no).' -ForegroundColor Yellow
+    Write-Host 'Corregi el error y volve a correr el script: estas tres se pueden' -ForegroundColor Yellow
+    Write-Host 'repetir, las que ya pasaron quedan igual.' -ForegroundColor Yellow
 }
