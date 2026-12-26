@@ -1867,6 +1867,53 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
         expect(caja.copia().retenida).toBeFalsy();
       });
     });
+
+    // Se guarda sola cada tres segundos: lo que se hacía justo antes de ir a otra
+    // pantalla no estaba en la copia.
+    describe('al salir de la pantalla', () => {
+      it('se guarda lo último que se escaneó y se pagó', async () => {
+        const caja = await montarConVenta();
+        await caja.pagarJusto();
+        cleanup();
+
+        expect(caja.copia()).toMatchObject({
+          carrito: [{ codigo_barras: '7790001', cantidad: 1 }], pagos: [{ medio_pago: 'efectivo', monto: 18000 }],
+        });
+      });
+
+      // La línea anulada volvía a aparecer, lista para cobrársela al siguiente.
+      it('si se anuló todo, queda vacía', async () => {
+        const antes = await montarConVenta();
+        await pasar(GUARDADO_MS);
+        expect(antes.copia().carrito).toHaveLength(1);
+
+        await antes.usuario.keyboard('{F4}');
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        cleanup();
+
+        expect(antes.copia().carrito).toEqual([]);
+      });
+
+      it('con el ticket abierto no se guarda la venta, que ya se cobró', async () => {
+        const caja = await montarConVenta();
+        await caja.pagarJusto();
+        await caja.cobrar();
+        await screen.findByText(/Venta registrada/);
+        cleanup();
+
+        expect(caja.copia().carrito).toEqual([]);
+      });
+
+      it('si todavía no se la había leído, no se la toca', async () => {
+        const guardar = vi.fn(() => ok(null));
+        window.api = { ...stubApi(), carrito: { recuperar: () => new Promise(() => {}), guardar } } as unknown as Api; // el stub cubre solo lo que esta pantalla usa
+        render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado pendientes={0} />);
+        await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+        cleanup();
+
+        expect(guardar).not.toHaveBeenCalled();
+      });
+    });
   });
 });
 

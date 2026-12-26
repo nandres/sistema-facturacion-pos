@@ -132,6 +132,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const [mensajeInfo, setMensajeInfo] = useState<string | null>(null);
   const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
   const [carritoRecuperado, setCarritoRecuperado] = useState(false);
+  const [copiaLeida, setCopiaLeida] = useState(false);
   const [ventaRetenida, setVentaRetenida] = useState<VentaRetenida | null>(null);
   // La misma, para la copia del carrito: se escribe en el momento en que se aparta,
   // sin esperar al próximo dibujo.
@@ -199,6 +200,8 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   cobrarRef.current = cobrar;
   const cobrarCarritoRef = useRef(cobrarCarrito);
   cobrarCarritoRef.current = cobrarCarrito;
+  const guardarCopiaRef = useRef(guardarCopia);
+  guardarCopiaRef.current = guardarCopia;
   // La referencia del cobro en curso, atada a lo que se está cobrando. Un cobro
   // que falla puede haber entrado igual --se perdió la respuesta, no la venta--,
   // así que volver a cobrar lo mismo repite la referencia y la base lo reconoce.
@@ -239,8 +242,17 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         intentoRef.current = r.data.intento ?? null;
         setCarritoRecuperado(true);
       }
+      setCopiaLeida(true);
     })();
   }, []);
+
+  // Al salir de la pantalla, la copia queda como está la venta: con lo de los últimos
+  // segundos y sin lo que se anuló. Antes de haberla leído no se la toca, porque
+  // todavía tiene lo que hay que recuperar.
+  useEffect(() => {
+    if (!copiaLeida) return;
+    return () => { if (!cobradaRef.current) guardarCopiaRef.current(); };
+  }, [copiaLeida]);
 
   // La retenida va en la copia, con la venta en curso y sin ella: al cambiar de
   // pantalla se pierde todo lo que esté solo acá.
