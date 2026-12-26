@@ -23,24 +23,32 @@ interface Props {
  * memoria, pero tenerlo a la vista acorta el entrenamiento y evita que se use
  * el mouse para lo que tiene atajo-- y a la derecha el estado del puesto, que
  * tiene que poder mirarse sin cambiar de pantalla.
+ *
+ * Si no entra todo, lo que cede es la navegación. El estado y el reloj se ven
+ * siempre: con la ventana angosta quedaban afuera, y no se sabía si la caja
+ * estaba sin conexión.
  */
 export default function BarraAtajos({ atajos, estado }: Props): JSX.Element {
   const reloj = useReloj();
+  const navegacion = atajos.filter((a) => a.tenue);
 
   return (
-    <div className="ui-barra-pie flex h-[26px] shrink-0 items-center gap-3 overflow-hidden px-2">
+    <div className="ui-barra-pie flex h-[26px] shrink-0 items-center gap-1.5 overflow-hidden px-2">
       <div className="flex shrink-0 items-center gap-3">
         {atajos.filter((a) => !a.tenue).map((a) => <Item key={a.tecla} atajo={a} />)}
       </div>
 
-      <div className="ml-auto flex shrink-0 items-center">
-        {atajos.filter((a) => a.tenue).length > 0 && (
-          <div className="flex items-center gap-2.5 border-l border-ui-bd px-3">
-            {atajos.filter((a) => a.tenue).map((a) => <Item key={a.tecla} atajo={a} />)}
+      <div className="ml-auto flex min-w-0 items-center">
+        {/* Las teclas que no entran pasan a un segundo renglón, y no se ven
+            porque el alto es el de una sola. Va al revés para que la primera en
+            irse sea la de la caja, que es la pantalla donde se está. */}
+        {navegacion.length > 0 && (
+          <div className="flex h-[17.5px] flex-row-reverse flex-wrap items-center gap-2.5 overflow-hidden border-l border-ui-bd px-3">
+            {navegacion.reverse().map((a) => <Item key={a.tecla} atajo={a} />)}
           </div>
         )}
-        {estado && <div className="flex items-center gap-3 border-l border-ui-bd px-3">{estado}</div>}
-        <span className="num border-l border-ui-bd pl-3 text-[11px] text-ui-txs">{reloj}</span>
+        {estado && <div className="flex shrink-0 items-center gap-3 border-l border-ui-bd px-3">{estado}</div>}
+        <span className="num shrink-0 border-l border-ui-bd pl-3 text-[11px] text-ui-txs">{reloj}</span>
       </div>
     </div>
   );
