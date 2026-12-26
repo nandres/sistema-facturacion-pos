@@ -20,6 +20,9 @@ export type Resultado<T> = ResultadoOk<T> | ResultadoError;
 /** El `codigo` de lo que nadie contestó a tiempo. Puede haber llegado igual: no se sabe. */
 export const SIN_RESPUESTA = 'SIN_RESPUESTA';
 
+/** El `codigo` del ingreso cuando la base no acepta la clave guardada en la caja. */
+export const CLAVE_RECHAZADA = 'CLAVE_RECHAZADA';
+
 export interface ApiPOS {
   usuarios: {
     /** Cierra la sesión de Supabase Auth. Sin esto, el cajero siguiente

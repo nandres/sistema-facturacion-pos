@@ -1,18 +1,21 @@
 import { useState, useRef, useEffect, type JSX } from 'react';
 import type { UsuarioSesion } from '../../shared/types/ventas';
+import { CLAVE_RECHAZADA } from '../../shared/types/api';
 import { useComercio } from '../contexts/ComercioContext';
 import { Aviso, Caja, Campo } from '../ui';
 
 interface Props {
   onLogin: (usuario: UsuarioSesion) => void;
+  onCorregirConexion: () => void;
 }
 
-export default function Login({ onLogin }: Props): JSX.Element {
+export default function Login({ onLogin, onCorregirConexion }: Props): JSX.Element {
   const { comercio, rucLinea } = useComercio();
   const [nombre, setNombre] = useState('');
   const [password, setPassword] = useState('');
   const [mostrarPass, setMostrarPass] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [claveRechazada, setClaveRechazada] = useState(false);
   const [cargando, setCargando] = useState(false);
   const [fallidos, setFallidos] = useState(0);
   const [esperaHasta, setEsperaHasta] = useState(0);
@@ -80,12 +83,13 @@ export default function Login({ onLogin }: Props): JSX.Element {
     if (!nombre.trim() || !password.trim()) { setError('Ingrese usuario y contraseña.'); return; }
     setCargando(true);
     setError(null);
+    setClaveRechazada(false);
     try {
       const r = await window.api.usuarios.autenticar(nombre.trim(), password);
       // Un fallo del sistema no es una contraseña equivocada: se muestra, pero
       // no cuenta como intento. Si no, un problema de base deja al cajero
       // esperando un minuto entre reintentos que no dependen de él.
-      if (!r.ok) { setError(r.mensaje); return; }
+      if (!r.ok) { setError(r.mensaje); setClaveRechazada(r.codigo === CLAVE_RECHAZADA); return; }
       if (!r.data) { marcarFallo('Usuario o contraseña incorrectos.'); return; }
       setFallidos(0);
       onLogin(r.data);
@@ -146,6 +150,15 @@ export default function Login({ onLogin }: Props): JSX.Element {
               </Campo>
 
               {error && <Aviso tono="peligro">{error}</Aviso>}
+
+              {/* Configuración pide haber ingresado, y sin una clave que valga no
+                  ingresa nadie. Con cualquier otro error no se ofrece: sin internet
+                  la conexión está bien. */}
+              {claveRechazada && (
+                <button type="button" onClick={onCorregirConexion} className="ui-boton w-full">
+                  Corregir la conexión
+                </button>
+              )}
 
               <button
                 type="submit"

@@ -205,7 +205,7 @@ export default function Configuracion(): JSX.Element {
             </div>
 
             <div className="mt-2 grid grid-cols-2 gap-2">
-              <Campo rotulo={`Clave de servicio ${conexion?.serviceRoleKeyPista ?? ''}`}>
+              <Campo rotulo={`Clave de servicio (secret) ${conexion?.serviceRoleKeyPista ?? ''}`}>
                 <input
                   type="password"
                   value={serviceKeyNueva}
@@ -215,7 +215,7 @@ export default function Configuracion(): JSX.Element {
                   className="ui-campo"
                 />
               </Campo>
-              <Campo rotulo={`Clave pública anon ${conexion?.anonKeyPista ?? ''}`}>
+              <Campo rotulo={`Clave pública (publishable) ${conexion?.anonKeyPista ?? ''}`}>
                 <input
                   type="password"
                   value={anonKeyNueva}

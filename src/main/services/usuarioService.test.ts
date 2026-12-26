@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { CLAVE_RECHAZADA } from '../../shared/types/api';
 
 // ── POR QUÉ ESTA PRUEBA EXISTE ─────────────────────────────────────────────
 //
@@ -20,6 +21,8 @@ let identidades: (typeof ana)[];
 /** Sin la migración 20261221000002, el ingreso nuevo contesta 500 a todos. */
 let ingresoNuevo: boolean;
 let sePuedeConsultar: boolean;
+/** Lo que contesta la base a los pedidos con la clave de servicio, si algo anda mal. */
+let conLaClaveDeServicio: [status: number, cuerpo: unknown] | null;
 /** Las sesiones que se cerraron en Supabase. */
 let cerradas: (string | undefined)[];
 
@@ -39,6 +42,7 @@ async function supabase(direccion: string, pedido?: Parameters<typeof fetch>[1])
   const con = new globalThis.Headers(pedido?.headers).get('Authorization')?.replace('Bearer ', '');
   const cuerpo = pedido?.body ? JSON.parse(String(pedido.body)) : {};
 
+  if (con === 'clave-de-servicio' && conLaClaveDeServicio) return contesta(...conLaClaveDeServicio);
   if (pathname === '/auth/v1/token') {
     if (!ingresoNuevo) return contesta(500, { msg: 'Database error querying schema' });
     const quien = identidades.find((u) => emailDeUsuario(u.nombre_empleado) === cuerpo.email);
@@ -79,6 +83,7 @@ beforeEach(() => {
   identidades = [{ ...ana }];
   ingresoNuevo = true;
   sePuedeConsultar = true;
+  conLaClaveDeServicio = null;
   cerradas = [];
   reiniciarClientes();
 });
@@ -123,4 +128,30 @@ it('tampoco entra alguien borrado de la tabla que conserva su identidad', async 
   tabla = [];
   await expect(autenticar('ANA', CLAVE)).rejects.toThrow(INACTIVO);
   expect(cerradas).toEqual(['sesion-7']);
+});
+
+// La clave se cambia en Configuración, y a Configuración se llega ingresando. La
+// pantalla del ingreso necesita saber que el problema es ese para ofrecer otra salida.
+describe('con una clave de servicio que la base no acepta', () => {
+  beforeEach(() => { ingresoNuevo = false; });
+
+  it.each([
+    ['Supabase la retiró', { message: 'Legacy API keys are disabled' }],
+    ['la borraron del panel', { message: 'Invalid API key' }],
+    ['cargaron la pública en su lugar', { code: '42501', message: 'permission denied for function verificar_usuario' }],
+  ])('avisa que es la conexión si %s', async (_, cuerpo) => {
+    conLaClaveDeServicio = [401, cuerpo];
+    await expect(autenticar('ANA', CLAVE)).rejects.toMatchObject({ codigo: CLAVE_RECHAZADA });
+  });
+
+  it('una base que no contesta bien no es una clave rechazada', async () => {
+    conLaClaveDeServicio = [503, { message: 'name resolution failed' }];
+    await expect(autenticar('ANA', CLAVE)).rejects.toMatchObject({ message: 'name resolution failed' });
+  });
+
+  it('por Supabase Auth se entra igual', async () => {
+    ingresoNuevo = true;
+    conLaClaveDeServicio = [401, { message: 'Legacy API keys are disabled' }];
+    expect(await autenticar('ANA', CLAVE)).toMatchObject({ id_usuario: 7 });
+  });
 });

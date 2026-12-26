@@ -16,6 +16,7 @@ import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup, act, fireEvent, screen, within } from '@testing-library/react';
 import App from './App';
+import { CLAVE_RECHAZADA } from '../shared/types/api';
 import type { CarritoGuardado } from '../shared/types/ventas';
 
 const ok = <T,>(data: T) => Promise.resolve({ ok: true as const, data });
@@ -46,6 +47,9 @@ async function entrar() {
   fireEvent.submit(screen.getByLabelText('Usuario').closest('form')!);
   await avanzar(0);
 }
+
+/** Solo está en el menú: si aparece, alguien ingresó. */
+const recuadroDelStock = () => screen.getByText('Stock bajo mínimo').closest<HTMLElement>('.ui-caja')!;
 
 async function abrirYEntrar() {
   render(<App />);
@@ -166,7 +170,7 @@ describe('App — el stock bajo mínimo', () => {
     Object.assign(window.api, sesion, { stock: { critico } });
   });
 
-  const recuadro = () => within(screen.getByText('Stock bajo mínimo').closest<HTMLElement>('.ui-caja')!);
+  const recuadro = () => within(recuadroDelStock());
 
   it('si no se puede leer muestra el error, y cuando vuelve la conexión se va solo', async () => {
     critico.mockResolvedValue(fallo);
@@ -265,6 +269,63 @@ describe('App — el stock bajo mínimo', () => {
     pendientesDeFallar[0]();
     await avanzar(0);
     expect(recuadro().getByText(ERROR)).toBeInTheDocument();
+  });
+});
+
+// La clave de la base se cambia en Configuración, y ahí se llega ingresando. El día
+// que la base deja de aceptarla no ingresa nadie: esta es la única salida.
+describe('App — la base no acepta la clave de la caja', () => {
+  const RECHAZO = 'La base de datos no acepta la clave de conexión de esta caja.';
+  const NUEVA = `sb_secret_${'x'.repeat(31)}`;
+  const estado = { configurada: true, url: 'https://comercio.supabase.co', serviceRoleKeyPista: '…abc123', anonKeyPista: '', cifrada: true };
+
+  const autenticar = vi.fn<typeof window.api.usuarios.autenticar>();
+  const guardarConexion = vi.fn<typeof window.api.config.guardarConexion>();
+  const corregir = () => screen.queryByRole('button', { name: 'Corregir la conexión' });
+
+  beforeEach(() => {
+    autenticar.mockReset().mockResolvedValue({ ok: false, codigo: CLAVE_RECHAZADA, mensaje: RECHAZO });
+    guardarConexion.mockReset().mockResolvedValue({ ok: true, data: estado });
+    Object.assign(window.api, sesion, { usuarios: { ...sesion.usuarios, autenticar } });
+    Object.assign(window.api.config, { estadoConexion: () => ok(estado), guardarConexion });
+  });
+
+  it('el ingreso lo dice y deja cargar otra, sin cambiar a qué base apunta', async () => {
+    await abrirYEntrar();
+    expect(screen.getByText(RECHAZO)).toBeInTheDocument();
+    fireEvent.click(corregir()!);
+    await avanzar(0);
+
+    expect(screen.getByLabelText('Dirección del proyecto')).toBeDisabled();
+    expect(screen.getByLabelText(/^Clave de servicio/)).toHaveFocus();
+    fireEvent.change(screen.getByLabelText(/^Clave de servicio/), { target: { value: NUEVA } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar y continuar' }));
+    await avanzar(0);
+    expect(guardarConexion).toHaveBeenCalledExactlyOnceWith({ url: estado.url, serviceRoleKey: NUEVA, anonKey: '' });
+
+    autenticar.mockImplementation(sesion.usuarios.autenticar);
+    await entrar();
+    expect(recuadroDelStock()).toBeInTheDocument();
+  });
+
+  it('se puede volver al ingreso sin guardar nada', async () => {
+    await abrirYEntrar();
+    fireEvent.click(corregir()!);
+    fireEvent.click(screen.getByRole('button', { name: 'Volver al ingreso' }));
+    expect(screen.getByLabelText('Usuario')).toBeInTheDocument();
+    expect(guardarConexion).not.toHaveBeenCalled();
+  });
+
+  // Sin internet la conexión está bien: ofrecer cambiarla sería mandar a romperla.
+  it.each([
+    ['otro error', { ok: false as const, codigo: 'DB', mensaje: 'Error al comunicarse con la base de datos.' }],
+    ['una contraseña equivocada', { ok: true as const, data: null }],
+  ])('con %s no la ofrece, tampoco si antes la había ofrecido', async (_, respuesta) => {
+    await abrirYEntrar();
+    autenticar.mockResolvedValue(respuesta);
+    await entrar();
+    expect(screen.queryByText(RECHAZO)).not.toBeInTheDocument();
+    expect(corregir()).not.toBeInTheDocument();
   });
 });
 
