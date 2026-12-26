@@ -93,7 +93,12 @@ export default function Fiado() {
     if (confirmarEliminar !== id) { setConfirmarEliminar(id); return; }
     setConfirmarEliminar(null);
     window.api.clientes.eliminar(id).then((r) => {
-      if (!r.ok) { msg(r.mensaje, 'error'); return; }
+      if (!r.ok) {
+        msg(r.mensaje, 'error');
+        // Si debe por una venta de otra caja, la lista todavía no lo muestra.
+        cargar();
+        return;
+      }
       msg(nombre ? `Cliente "${nombre}" eliminado` : 'Cliente eliminado', 'ok');
       if (selCliente?.id_cliente === id) setSelCliente(null);
       cargar();

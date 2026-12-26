@@ -1,4 +1,5 @@
 import { obtenerClienteSupabase } from './baseService';
+import { formatearGs } from '../../shared/formato/guarani';
 import type { ClienteFiado } from '../../shared/types/ventas';
 
 export async function listarClientes(): Promise<ClienteFiado[]> {
@@ -65,13 +66,32 @@ export async function registrarCompraFiado(
   if (error) throw new Error(`Error al registrar compra a crédito: ${error.message}`);
 }
 
+// Al que debe no se lo da de baja: la lista y la deuda total son solo de los
+// activos, así que su deuda desaparecía sin que nadie la hubiera pagado.
+//
+// Lo decide la base en el mismo paso que lo da de baja, con la deuda de ese
+// momento. La que ve la pantalla puede ser de antes de una venta en otra caja.
 export async function eliminarCliente(idCliente: number): Promise<void> {
   const supabase = obtenerClienteSupabase();
-  const { error } = await supabase
+  const { data: dadosDeBaja, error } = await supabase
     .from('clientes')
     .update({ activo: false })
-    .eq('id_cliente', idCliente);
+    .eq('id_cliente', idCliente)
+    .lte('saldo_deudor', 0)
+    .select('id_cliente');
   if (error) throw new Error(`Error al eliminar cliente: ${error.message}`);
+  if (dadosDeBaja.length > 0) return;
+
+  const { data: cliente, error: errorAlLeer } = await supabase
+    .from('clientes')
+    .select('nombre, saldo_deudor')
+    .eq('id_cliente', idCliente)
+    .maybeSingle();
+  if (errorAlLeer) throw new Error(`Error al eliminar cliente: ${errorAlLeer.message}`);
+  if (cliente && cliente.saldo_deudor > 0) {
+    throw new Error(`No se puede eliminar a "${cliente.nombre}": debe ${formatearGs(cliente.saldo_deudor)}. Cobrale la deuda primero.`);
+  }
+  throw new Error('No se pudo eliminar al cliente. Volvé a intentar.');
 }
 
 // Pago del cliente contra su deuda. Misma transacción que la compra: el

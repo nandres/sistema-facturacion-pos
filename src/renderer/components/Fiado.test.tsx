@@ -125,6 +125,26 @@ describe('Cuenta corriente — dar de baja a un cliente', () => {
     expect(enLaFilaDe('Almacén Itá', 'Eliminar')).toBeInTheDocument();
     expect(eliminar).not.toHaveBeenCalled();
   });
+
+  // La lista puede ser de antes de una venta fiada en otra caja: muestra que no
+  // debe nada, y la base dice que sí.
+  it('si la base no lo deja porque debe, dice por qué y muestra la deuda de ahora', async () => {
+    const usuario = userEvent.setup();
+    const dice = 'No se puede eliminar a "Almacén Itá": debe 100.000. Cobrale la deuda primero.';
+    cleanup();
+    listar.mockImplementationOnce(() => ok([{ ...cliente(1, 'Almacén Itá'), saldo_deudor: 0 }]));
+    eliminar.mockImplementationOnce(() => Promise.resolve({ ok: false as const, codigo: 'UNKNOWN', mensaje: dice }) as never);
+    render(<Fiado />);
+    await screen.findByText('Almacén Itá');
+    expect(within(screen.getByText('Almacén Itá').closest('tr')!).queryByRole('button', { name: 'Cobrar' })).not.toBeInTheDocument();
+
+    await usuario.click(enLaFilaDe('Almacén Itá', 'Eliminar'));
+    await usuario.click(enLaFilaDe('Almacén Itá', '¿Confirmar?'));
+
+    expect(await screen.findByText(dice)).toHaveClass('text-ui-pel');
+    await waitFor(() => expect(enLaFilaDe('Almacén Itá', 'Cobrar')).toBeInTheDocument());
+    expect(screen.queryByText(/eliminado$/)).not.toBeInTheDocument();
+  });
 });
 
 // Sin internet la lectura tarda siete segundos en fallar, y el aviso de que el
