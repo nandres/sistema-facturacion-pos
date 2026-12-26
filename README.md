@@ -65,7 +65,7 @@ por producto, así que el margen sale del dato real y no de un porcentaje fijo.*
 
 ### En un comercio
 
-**Para actualizar a 1.2.7**, primero hacé una copia de respaldo y verificá
+**Para actualizar a 1.2.8**, primero hacé una copia de respaldo y verificá
 las migraciones del comercio. Desde la versión 1.1.0 se agregaron cinco, que
 no van en el orden de su número:
 
@@ -75,7 +75,7 @@ no van en el orden de su número:
    `20261224000001_devoluciones_en_el_arqueo.sql`.
 2. Enseguida, la versión nueva. Cerrá el turno y probá la actualización en una
    caja de ensayo antes de pasar a las demás.
-3. Con todas las cajas en 1.2.7 y el local cerrado:
+3. Con todas las cajas en 1.2.8 y el local cerrado:
    `20261221000001_permisos_de_sesion.sql` y
    `20261221000002_auth_columnas_token.sql`. La segunda enciende el ingreso
    nuevo en las cajas que tengan cargada la clave pública.
@@ -208,7 +208,7 @@ Se puede publicar un instalador para ensayos y mantener el aviso en la versión 
    que el archivo descargado de la URL pública coincida con el `sha256`.
 3. Antes de ofrecer la actualización, verificá el respaldo, las migraciones
    previas de los comercios que usan el canal y la prueba en una caja de ensayo.
-   Para la 1.2.7 seguí el orden de [En un comercio](#en-un-comercio).
+   Para la 1.2.8 seguí el orden de [En un comercio](#en-un-comercio).
    Sin las tres primeras migraciones puede fallar el cierre de turno.
 4. Recién entonces actualizá la versión, la URL del `.exe`, el `sha256` y el
    resumen de cambios en `version.json`. Verificá el archivo desde su URL
