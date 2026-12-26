@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX, type SetStateAction } from 'react';
 import { flushSync } from 'react-dom';
 import type { Categoria, Producto } from '../../shared/types/productos';
-import type { MedioPagoManual, TipoPago, VentaInput, DatosTicket, PagoInput, IntentoDeCobro } from '../../shared/types/ventas';
+import type { MedioPagoManual, TipoPago, VentaInput, DatosTicket, IntentoDeCobro, VentaRetenida } from '../../shared/types/ventas';
 import { formatearGs, formatearGsConPrefijo } from '../utils/formatoGuarani';
 import { useComercio } from '../contexts/ComercioContext';
 import ProductEditorModal from './ProductEditorModal';
@@ -23,7 +23,7 @@ import { useTicket } from '../hooks/useTicket';
 import { useLista } from '../hooks/useLista';
 import { useUnaALaVez } from '../hooks/useUnaALaVez';
 import {
-  agregarLinea, cambiarCantidadLinea, fijarCantidad, quitarLineaDelCarrito, type LineaCarrito,
+  agregarLinea, cambiarCantidadLinea, fijarCantidad, quitarLineaDelCarrito,
 } from '../../shared/carrito/lineas';
 import { pesoDesdeGramos } from '../../shared/carrito/bascula';
 import { SIN_RESPUESTA, type Resultado } from '../../shared/types/api';
@@ -132,7 +132,10 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   const [mensajeInfo, setMensajeInfo] = useState<string | null>(null);
   const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
   const [carritoRecuperado, setCarritoRecuperado] = useState(false);
-  const [ventaRetenida, setVentaRetenida] = useState<{ carrito: LineaCarrito[]; pagos: PagoInput[]; intento: IntentoDeCobro | null } | null>(null);
+  const [ventaRetenida, setVentaRetenida] = useState<VentaRetenida | null>(null);
+  // La misma, para la copia del carrito: se escribe en el momento en que se aparta,
+  // sin esperar al próximo dibujo.
+  const retenidaRef = useRef<VentaRetenida | null>(null);
 
   // Vista previa del ticket, error de impresion y el semaforo de la ticketera.
   const {
@@ -229,6 +232,7 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
   useEffect(() => {
     (async () => {
       const r = await window.api.carrito.recuperar();
+      if (r.ok && r.data?.retenida) apartar(r.data.retenida);
       if (r.ok && r.data && r.data.carrito && r.data.carrito.length > 0) {
         setCarrito(r.data.carrito);
         setPagos(r.data.pagos ?? []);
@@ -238,6 +242,13 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
     })();
   }, []);
 
+  // La retenida va en la copia, con la venta en curso y sin ella: al cambiar de
+  // pantalla se pierde todo lo que esté solo acá.
+  function apartar(venta: VentaRetenida | null) {
+    retenidaRef.current = venta;
+    setVentaRetenida(venta);
+  }
+
   function guardarCopia() {
     window.api.carrito.guardar({
       carrito: carritoRef.current,
@@ -245,11 +256,14 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
       pagos: pagos,
       timestamp: Date.now(),
       intento: intentoRef.current,
+      retenida: retenidaRef.current,
     });
   }
 
   function vaciarCopia() {
-    window.api.carrito.guardar({ carrito: [], montoRecibido: 0, pagos: [], timestamp: 0 });
+    window.api.carrito.guardar({
+      carrito: [], montoRecibido: 0, pagos: [], timestamp: 0, retenida: retenidaRef.current,
+    });
   }
 
   // Persistir carrito con debounce (cada 3s si hay cambios)
@@ -305,12 +319,12 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
         setCarrito(ventaRetenida.carrito);
         setPagos(ventaRetenida.pagos);
         intentoRef.current = ventaRetenida.intento;
-        setVentaRetenida(null);
+        apartar(null);
         setMensajeInfo('Venta retenida recuperada.');
         return;
       }
       if (carrito.length === 0) return false;
-      setVentaRetenida({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
+      apartar({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
       resetearCarritoSinMsg();
       setMensajeInfo('Venta retenida. Presione F7 para recuperarla.');
     },
@@ -904,10 +918,10 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
           setCarrito(ventaRetenida.carrito);
           setPagos(ventaRetenida.pagos);
           intentoRef.current = ventaRetenida.intento;
-          setVentaRetenida(null);
+          apartar(null);
           setMensajeInfo('Venta retenida recuperada.');
         } else {
-          setVentaRetenida({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
+          apartar({ carrito: [...carrito], pagos: [...pagos], intento: intentoRef.current });
           resetearCarritoSinMsg();
           setMensajeInfo('Venta retenida. F7 para recuperarla.');
         }

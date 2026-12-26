@@ -1067,7 +1067,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
       }
     } else {
       if (!copia) await escanear(usuario, '7790001');
-      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(copia ? copia.carrito.length : 1));
     }
 
     return {
@@ -1783,6 +1783,89 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
 
       expect(caja.cabecera(0).referencia_externa).toMatch(/^[0-9a-f-]{36}$/);
       expect(await screen.findByText(/Venta registrada/)).toBeInTheDocument();
+    });
+
+    // La retenida vivía solo en la pantalla: ir al Historial y volver, o cerrar la
+    // caja, la perdía sin aviso.
+    describe('con una venta retenida', () => {
+      const conF7 = (caja: { usuario: ReturnType<typeof userEvent.setup> }) => caja.usuario.keyboard('{F7}');
+      const conElBoton = (caja: { usuario: ReturnType<typeof userEvent.setup> }) =>
+        caja.usuario.click(screen.getByRole('button', { name: /^(Retener|Recuperar)/ }));
+
+      it.each([
+        ['F7', conF7],
+        ['el botón', conElBoton],
+      ])('al volver a la pantalla sigue ahí, y %s la trae como estaba', async (_como, apretar) => {
+        const antes = await montarConVenta();
+        antes.registrar.mockImplementationOnce(falla);
+        await antes.pagarJusto();
+        await antes.cobrar();
+        await apretar(antes);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        const copia = aDisco(antes.copia());
+        cleanup();
+
+        const despues = await montarConVenta({ copia });
+        await screen.findByRole('button', { name: /^Recuperar/ });
+        expect(lineasConCodigo('7790001')).toBe(0);
+        await apretar(despues);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        await despues.cobrar();
+
+        // Con sus pagos, y con la referencia del cobro que no se supo si entró.
+        expect(despues.cabecera(0).pagos).toEqual([{ medio_pago: 'efectivo', monto: 18000 }]);
+        expect(despues.cabecera(0).referencia_externa).toBe(antes.cabecera(0).referencia_externa);
+      });
+
+      it('atender a otro cliente no la borra: ni con la venta en curso, ni al cobrarla', async () => {
+        const caja = await montarConVenta();
+        await conF7(caja);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        const retenida = { carrito: [{ codigo_barras: '7790001', cantidad: 1 }] };
+        await escanear(caja.usuario, '7790001');
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        await pasar(GUARDADO_MS);
+        expect(caja.copia()).toMatchObject({ carrito: [{ codigo_barras: '7790001' }], retenida });
+
+        await caja.pagarJusto();
+        await caja.cobrar();
+        await caja.usuario.click(await screen.findByRole('button', { name: 'No imprimir' }));
+
+        expect(caja.copia()).toMatchObject({ carrito: [], retenida });
+      });
+
+      it('vuelven las dos: la que estaba en curso y la retenida', async () => {
+        const antes = await montarConVenta();
+        await conF7(antes);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        await escanear(antes.usuario, '7790001');
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        await pasar(GUARDADO_MS);
+        const copia = aDisco(antes.copia());
+        cleanup();
+
+        await montarConVenta({ copia });
+
+        expect(lineasConCodigo('7790001')).toBe(1);
+        expect(await screen.findByRole('button', { name: /^Recuperar/ })).toBeEnabled();
+      });
+
+      // Si se va de la pantalla antes de que la copia se guarde sola, tiene que
+      // seguir retenida. Y una vez guardada en curso, no puede estar en los dos lados:
+      // se cobraría dos veces.
+      it('al traerla sigue en la copia hasta que se guarda como la venta en curso', async () => {
+        const caja = await montarConVenta();
+        await conF7(caja);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        await conF7(caja);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        expect(caja.copia()).toMatchObject({ carrito: [], retenida: { carrito: [{ codigo_barras: '7790001' }] } });
+
+        await pasar(GUARDADO_MS);
+
+        expect(caja.copia().carrito).toHaveLength(1);
+        expect(caja.copia().retenida).toBeFalsy();
+      });
     });
   });
 });
