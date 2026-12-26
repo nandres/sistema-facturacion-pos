@@ -39,7 +39,9 @@ export function usePagos(total: number) {
 
   function agregarPagoCustom() {
     const soloDigitos = montoCustomTexto.replace(/\D/g, '');
-    const monto = parseInt(soloDigitos, 10);
+    // Con el campo vacío `parseInt` da NaN, que no es menor ni igual a cero: Enter lo
+    // agregaba como un pago más y dejaba cobrar sin haber cargado la plata.
+    const monto = parseInt(soloDigitos, 10) || 0;
     if (monto <= 0) return;
     setPagos((prev) => [...prev, { medio_pago: medioPagoSel, monto }]);
     setMontoCustomTexto('');

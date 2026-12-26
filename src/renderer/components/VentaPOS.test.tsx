@@ -1154,6 +1154,26 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     expect(caja.cabecera(1).referencia_externa).toBe(caja.cabecera(0).referencia_externa);
   });
 
+  // Con el campo vacío entraba un pago de NaN, y NaN no es menor que ningún total:
+  // se podía cobrar sin haber cargado la plata.
+  it.each([
+    ['sin nada cargado', '', 'Falta cobrar Gs. 18.000.'],
+    ['con una parte cargada', '10000{Enter}', 'Falta cobrar Gs. 8.000.'],
+  ])('Enter con el importe vacío no agrega un pago ni deja cobrar, %s', async (_cuanto, antes, falta) => {
+    const caja = await montarConVenta();
+    const importe = screen.getByLabelText('Importe a cobrar con Efectivo');
+    if (antes) await caja.usuario.type(importe, antes);
+    const pagos = screen.queryAllByRole('button', { name: 'Quitar pago' }).length;
+
+    await caja.usuario.type(importe, '{Enter}');
+
+    expect(screen.queryAllByRole('button', { name: 'Quitar pago' })).toHaveLength(pagos);
+    expect(screen.getByRole('button', { name: /^COBRAR/ })).toBeDisabled();
+    await caja.usuario.keyboard('{F12}');
+    expect(await screen.findByText(falta)).toBeInTheDocument();
+    expect(caja.registrar).not.toHaveBeenCalled();
+  });
+
   // Con la referencia vieja, la base devolvería la venta anterior y las líneas
   // nuevas no quedarían registradas en ningún lado.
   it('si el carrito cambió, la referencia es otra', async () => {
