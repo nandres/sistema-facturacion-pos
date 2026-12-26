@@ -1067,7 +1067,7 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
       }
     } else {
       if (!copia) await escanear(usuario, '7790001');
-      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+      await waitFor(() => expect(lineasConCodigo('7790001')).toBe(copia ? copia.carrito.length : 1));
     }
 
     return {
@@ -1152,6 +1152,26 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
     await caja.cobrar();
 
     expect(caja.cabecera(1).referencia_externa).toBe(caja.cabecera(0).referencia_externa);
+  });
+
+  // Con el campo vacío entraba un pago de NaN, y NaN no es menor que ningún total:
+  // se podía cobrar sin haber cargado la plata.
+  it.each([
+    ['sin nada cargado', '', 'Falta cobrar Gs. 18.000.'],
+    ['con una parte cargada', '10000{Enter}', 'Falta cobrar Gs. 8.000.'],
+  ])('Enter con el importe vacío no agrega un pago ni deja cobrar, %s', async (_cuanto, antes, falta) => {
+    const caja = await montarConVenta();
+    const importe = screen.getByLabelText('Importe a cobrar con Efectivo');
+    if (antes) await caja.usuario.type(importe, antes);
+    const pagos = screen.queryAllByRole('button', { name: 'Quitar pago' }).length;
+
+    await caja.usuario.type(importe, '{Enter}');
+
+    expect(screen.queryAllByRole('button', { name: 'Quitar pago' })).toHaveLength(pagos);
+    expect(screen.getByRole('button', { name: /^COBRAR/ })).toBeDisabled();
+    await caja.usuario.keyboard('{F12}');
+    expect(await screen.findByText(falta)).toBeInTheDocument();
+    expect(caja.registrar).not.toHaveBeenCalled();
   });
 
   // Con la referencia vieja, la base devolvería la venta anterior y las líneas
@@ -1763,6 +1783,240 @@ describe('VentaPOS — lo que se manda al cobrar', () => {
 
       expect(caja.cabecera(0).referencia_externa).toMatch(/^[0-9a-f-]{36}$/);
       expect(await screen.findByText(/Venta registrada/)).toBeInTheDocument();
+    });
+
+    // La retenida vivía solo en la pantalla: ir al Historial y volver, o cerrar la
+    // caja, la perdía sin aviso.
+    describe('con una venta retenida', () => {
+      const conF7 = (caja: { usuario: ReturnType<typeof userEvent.setup> }) => caja.usuario.keyboard('{F7}');
+      const conElBoton = (caja: { usuario: ReturnType<typeof userEvent.setup> }) =>
+        caja.usuario.click(screen.getByRole('button', { name: /^(Retener|Recuperar)/ }));
+
+      it.each([
+        ['F7', conF7],
+        ['el botón', conElBoton],
+      ])('al volver a la pantalla sigue ahí, y %s la trae como estaba', async (_como, apretar) => {
+        const antes = await montarConVenta();
+        antes.registrar.mockImplementationOnce(falla);
+        await antes.pagarJusto();
+        await antes.cobrar();
+        await apretar(antes);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        const copia = aDisco(antes.copia());
+        cleanup();
+
+        const despues = await montarConVenta({ copia });
+        await screen.findByRole('button', { name: /^Recuperar/ });
+        expect(lineasConCodigo('7790001')).toBe(0);
+        await apretar(despues);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        await despues.cobrar();
+
+        // Con sus pagos, y con la referencia del cobro que no se supo si entró.
+        expect(despues.cabecera(0).pagos).toEqual([{ medio_pago: 'efectivo', monto: 18000 }]);
+        expect(despues.cabecera(0).referencia_externa).toBe(antes.cabecera(0).referencia_externa);
+      });
+
+      it('atender a otro cliente no la borra: ni con la venta en curso, ni al cobrarla', async () => {
+        const caja = await montarConVenta();
+        await conF7(caja);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        const retenida = { carrito: [{ codigo_barras: '7790001', cantidad: 1 }] };
+        await escanear(caja.usuario, '7790001');
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        await pasar(GUARDADO_MS);
+        expect(caja.copia()).toMatchObject({ carrito: [{ codigo_barras: '7790001' }], retenida });
+
+        await caja.pagarJusto();
+        await caja.cobrar();
+        await caja.usuario.click(await screen.findByRole('button', { name: 'No imprimir' }));
+
+        expect(caja.copia()).toMatchObject({ carrito: [], retenida });
+      });
+
+      it('vuelven las dos: la que estaba en curso y la retenida', async () => {
+        const antes = await montarConVenta();
+        await conF7(antes);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        await escanear(antes.usuario, '7790001');
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+        await pasar(GUARDADO_MS);
+        const copia = aDisco(antes.copia());
+        cleanup();
+
+        await montarConVenta({ copia });
+
+        expect(lineasConCodigo('7790001')).toBe(1);
+        expect(await screen.findByRole('button', { name: /^Recuperar/ })).toBeEnabled();
+      });
+
+      // En los dos lados se cobraría dos veces, y en ninguno se perdería.
+      it('al traerla pasa de un lado al otro de la copia, en el momento', async () => {
+        const caja = await montarConVenta();
+        await conF7(caja);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        await conF7(caja);
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(1));
+
+        expect(caja.copia().carrito).toHaveLength(1);
+        expect(caja.copia().retenida).toBeFalsy();
+      });
+
+      // F7 traía la retenida encima de la que estaba empezada, y esa se perdía sin aviso.
+      describe('y otra empezada', () => {
+        const azucar: Producto = { ...yerba, codigo_barras: '7790002', nombre: 'Azúcar 1kg', precio_venta: 9000 };
+        type Consulta = ReturnType<Api['productos']['obtener']>;
+        const enPantalla = (deYerba: number, deAzucar: number) => waitFor(() => {
+          expect(lineasConCodigo(yerba.codigo_barras)).toBe(deYerba);
+          expect(lineasConCodigo(azucar.codigo_barras)).toBe(deAzucar);
+        });
+
+        /** La yerba retenida, con su pago justo, y el azúcar en el carrito. */
+        async function conLasDos() {
+          const caja = await montarConVenta();
+          const buscar = (codigo: string) => ok([yerba, azucar].find((p) => p.codigo_barras === codigo) ?? null);
+          Object.assign(window.api.productos, { obtener: buscar, releer: buscar });
+          await caja.pagarJusto();
+          await conF7(caja);
+          await enPantalla(0, 0);
+          await escanear(caja.usuario, azucar.codigo_barras);
+          await enPantalla(0, 1);
+          return caja;
+        }
+
+        it.each([
+          ['F7', conF7],
+          ['el botón', conElBoton],
+        ])('%s las cambia una por la otra, cada una con sus pagos', async (_como, apretar) => {
+          const caja = await conLasDos();
+          await caja.usuario.type(screen.getByLabelText('Importe a cobrar con Efectivo'), '4000{Enter}');
+          const deYerba = { carrito: [{ codigo_barras: yerba.codigo_barras }], pagos: [{ medio_pago: 'efectivo', monto: 18000 }] };
+          const deAzucar = { carrito: [{ codigo_barras: azucar.codigo_barras }], pagos: [{ medio_pago: 'efectivo', monto: 4000 }] };
+
+          await apretar(caja);
+          await enPantalla(1, 0);
+          // La copia, en el momento: si se corta la luz ahora, vuelven las dos.
+          expect(caja.copia()).toMatchObject({ ...deYerba, retenida: deAzucar });
+          expect(screen.getByRole('button', { name: /^Recuperar/ })).toBeEnabled();
+          expect(inputEscaneo()).toHaveFocus();
+
+          await apretar(caja);
+          await enPantalla(0, 1);
+          expect(caja.copia()).toMatchObject({ ...deAzucar, retenida: deYerba });
+
+          await apretar(caja);
+          await enPantalla(1, 0);
+          await caja.cobrar();
+          expect(caja.registrar.mock.calls[0][0]).toMatchObject({
+            cabecera: { total_pagado: 18000, monto_recibido: 18000 }, lineas: [{ codigo_barras: yerba.codigo_barras }],
+          });
+        });
+
+        // Quedaba fiada a nombre de otro.
+        it('la que vuelve no se queda con el cliente ni con el crédito de la otra', async () => {
+          const caja = await conLasDos();
+          await caja.fiarAlCliente();
+          await waitFor(() => expect(screen.getByPlaceholderText('Sin identificar')).toHaveValue('80099999-1'));
+
+          await conF7(caja);
+          await enPantalla(1, 0);
+          expect(screen.getByPlaceholderText('Sin identificar')).toHaveValue('');
+          await caja.cobrar();
+
+          expect(caja.cabecera(0)).toMatchObject({ tipo_pago: 'efectivo', id_cliente: null });
+        });
+
+        describe('con algo que todavía no entró', () => {
+          /** Lo que se escanee entra cuando se llama a `entra`. */
+          async function conDemora() {
+            const caja = await montarConVenta();
+            let contestar: (respuesta: Consulta) => void = () => {};
+            window.api.productos.obtener = () => new Promise((listo) => { contestar = listo; });
+            await caja.usuario.click(inputEscaneo());
+            return { ...caja, entra: (respuesta: Consulta = ok(azucar)) => act(async () => contestar(respuesta)) };
+          }
+
+          // Caía en la venta del cliente siguiente.
+          it('F7 lo espera, y queda en la venta para la que se escaneó', async () => {
+            const caja = await conDemora();
+            await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F7}`);
+            await caja.entra();
+            await screen.findByRole('button', { name: /^Recuperar/ });
+
+            await enPantalla(0, 0);
+            expect(caja.copia().retenida!.carrito.map((l) => l.codigo_barras)).toEqual([yerba.codigo_barras, azucar.codigo_barras]);
+          });
+
+          it('mientras lo espera, otro F7 y F12 no hacen nada', async () => {
+            const caja = await conDemora();
+            await caja.pagarJusto();
+            await caja.usuario.click(inputEscaneo());
+            await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F7}{F7}{F12}`);
+            await caja.entra();
+            await screen.findByRole('button', { name: /^Recuperar/ });
+
+            await enPantalla(0, 0);
+            expect(caja.registrar).not.toHaveBeenCalled();
+          });
+
+          it('si no pudo entrar no la aparta, y el aviso queda a la vista', async () => {
+            const caja = await conDemora();
+            await caja.usuario.keyboard(`${azucar.codigo_barras}{Enter}{F7}`);
+            await caja.entra(ok({ ...azucar, stock: 0 }));
+
+            expect(await screen.findByText('Sin stock: Azúcar 1kg')).toBeInTheDocument();
+            await enPantalla(1, 0);
+            expect(screen.getByRole('button', { name: /^Retener/ })).toBeEnabled();
+          });
+        });
+      });
+    });
+
+    // Se guarda sola cada tres segundos: lo que se hacía justo antes de ir a otra
+    // pantalla no estaba en la copia.
+    describe('al salir de la pantalla', () => {
+      it('se guarda lo último que se escaneó y se pagó', async () => {
+        const caja = await montarConVenta();
+        await caja.pagarJusto();
+        cleanup();
+
+        expect(caja.copia()).toMatchObject({
+          carrito: [{ codigo_barras: '7790001', cantidad: 1 }], pagos: [{ medio_pago: 'efectivo', monto: 18000 }],
+        });
+      });
+
+      // La línea anulada volvía a aparecer, lista para cobrársela al siguiente.
+      it('si se anuló todo, queda vacía', async () => {
+        const antes = await montarConVenta();
+        await pasar(GUARDADO_MS);
+        expect(antes.copia().carrito).toHaveLength(1);
+
+        await antes.usuario.keyboard('{F4}');
+        await waitFor(() => expect(lineasConCodigo('7790001')).toBe(0));
+        cleanup();
+
+        expect(antes.copia().carrito).toEqual([]);
+      });
+
+      it('con el ticket abierto no se guarda la venta, que ya se cobró', async () => {
+        const caja = await montarConVenta();
+        await caja.pagarJusto();
+        await caja.cobrar();
+        await screen.findByText(/Venta registrada/);
+        cleanup();
+
+        expect(caja.copia().carrito).toEqual([]);
+      });
+
+      it('si todavía no se la había leído, no se la toca', async () => {
+        const guardar = vi.fn(() => ok(null));
+        window.api = { ...stubApi(), carrito: { recuperar: () => new Promise(() => {}), guardar } } as unknown as Api; // el stub cubre solo lo que esta pantalla usa
+        render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado pendientes={0} />);
+        await waitFor(() => expect(inputEscaneo()).toHaveFocus());
+        cleanup();
+
+        expect(guardar).not.toHaveBeenCalled();
+      });
     });
   });
 });

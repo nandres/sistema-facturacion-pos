@@ -321,6 +321,13 @@ export interface IntentoDeCobro {
   referencia: string;
 }
 
+/** La venta que se apartó con F7 para atender a otro cliente. */
+export interface VentaRetenida {
+  carrito: CarritoGuardado['carrito'];
+  pagos: PagoInput[];
+  intento: IntentoDeCobro | null;
+}
+
 export interface CarritoGuardado {
   carrito: Array<{
     codigo_barras: string;
@@ -335,6 +342,8 @@ export interface CarritoGuardado {
   timestamp: number;
   /** Falta en las copias que dejó la 1.1.0. */
   intento?: IntentoDeCobro | null;
+  /** Falta en las copias que dejó la 1.2.6. */
+  retenida?: VentaRetenida | null;
 }
 
 export interface Proveedor {
