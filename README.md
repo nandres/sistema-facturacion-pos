@@ -99,14 +99,15 @@ ninguna credencial ni ningún dato del negocio.
    [última versión](https://github.com/nandres/sistema-facturacion-pos/releases/latest)
    y ejecutarlo.
 2. La primera vez, la aplicación pide la **dirección del proyecto Supabase** y
-   la **clave de servicio**. Están en el panel de Supabase del comercio, en
-   *Project Settings → API*. La clave queda guardada en esa máquina, cifrada
-   con el almacén de Windows.
+   la **clave de servicio**. En el panel de Supabase del comercio, la dirección
+   está en *Connect* y la clave en *Settings → API Keys*: es la que empieza con
+   `sb_secret_`. Queda guardada en esa máquina, cifrada con el almacén de Windows.
 3. Cargar el nombre y el RUC del comercio en *Configuración*. Encabezan cada
    ticket.
 4. Elegir la impresora en esa misma pantalla.
 
-La conexión se puede cambiar después desde *Configuración*, sin reinstalar.
+La conexión se puede cambiar después desde *Configuración*, sin reinstalar. Si la
+base deja de aceptar la clave, el ingreso lo avisa y ofrece cargar otra.
 
 > **Al actualizar desde una versión anterior a la 1.1.0**, la caja va a pedir
 > la conexión una vez: antes venía adentro del instalador y ahora vive en la

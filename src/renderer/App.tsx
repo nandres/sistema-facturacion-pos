@@ -94,6 +94,7 @@ export default function App(): JSX.Element {
   // null mientras se comprueba: no se puede decidir entre login y
   // configuración inicial hasta saber si hay conexión guardada.
   const [conexionLista, setConexionLista] = useState<boolean | null>(null);
+  const [corrigiendoConexion, setCorrigiendoConexion] = useState(false);
 
   async function checkEstado(reintentar = false) {
     try {
@@ -254,8 +255,18 @@ export default function App(): JSX.Element {
     return <ConfiguracionInicial onListo={() => setConexionLista(true)} />;
   }
 
+  if (corrigiendoConexion) {
+    const volver = (): void => setCorrigiendoConexion(false);
+    return <ConfiguracionInicial onListo={volver} onVolver={volver} />;
+  }
+
   if (!usuario) {
-    return <Login onLogin={(u) => { setUsuario(u); setPantalla('home'); }} />;
+    return (
+      <Login
+        onLogin={(u) => { setUsuario(u); setPantalla('home'); }}
+        onCorregirConexion={() => setCorrigiendoConexion(true)}
+      />
+    );
   }
 
   // El rol decide qué se dibuja; la base decide qué se permite. Si las dos no

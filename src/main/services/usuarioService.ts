@@ -1,6 +1,8 @@
 import { obtenerClienteSupabase } from './baseService';
 import { iniciarSesion, cerrarSesion, modoAcceso } from './supabaseClient';
+import { VentaError } from './ventaService';
 import { log } from './logger';
+import { CLAVE_RECHAZADA } from '../../shared/types/api';
 
 export interface Usuario {
   id_usuario: number;
@@ -59,10 +61,16 @@ async function identificar(nombre: string, password: string): Promise<Usuario | 
   await cerrarSesion();
 
   const supabase = obtenerClienteSupabase();
-  const { data, error } = await supabase.rpc('verificar_usuario', {
+  const { data, error, status } = await supabase.rpc('verificar_usuario', {
     p_nombre: nombre,
     p_password: password,
   });
+  // Este pedido va con la clave de servicio de la caja. Si la base no la acepta, el
+  // problema es la conexión y no quien ingresa: Supabase retiró esa clave, la
+  // borraron del panel o cargaron la pública en su lugar.
+  if (status === 401) {
+    throw new VentaError(CLAVE_RECHAZADA, 'La base de datos no acepta la clave de conexión de esta caja.', error?.message ?? '');
+  }
   if (error) throw error;
 
   if (data && data.length > 0) {
