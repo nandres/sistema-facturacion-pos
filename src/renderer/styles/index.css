@@ -290,8 +290,11 @@ input, textarea {
 }
 
 /* En la fila seleccionada todo el texto se invierte, incluidos los tonos
-   semanticos: si no, el rojo sobre azul queda ilegible. */
-.ui-grilla tbody tr.sel td * { color: var(--ui-tx-inv) !important; }
+   semanticos: si no, el rojo sobre azul queda ilegible. Lo que tiene fondo
+   propio queda afuera: con esa letra, los botones de la fila no se veían. */
+.ui-grilla tbody tr.sel td :not(button, button *, [class*='bg-ui-'], [class*='bg-ui-'] *) {
+  color: var(--ui-tx-inv) !important;
+}
 
 /* ─────────────────────────────────────────────────────────────────────────
    CONTROLES
