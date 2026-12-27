@@ -980,11 +980,13 @@ export default function VentaPOS({ idUsuario, nombreCajero, conectado, pendiente
             <span className="num border border-white/30 bg-black/20 px-1.5 py-px">CAJA {nroCaja}</span>
             <span>{nombreCajero}</span>
             <Semaforo
+              enTitulo
               estado={estadoImpresora === 'ok' ? 'ok' : estadoImpresora === 'consultando' ? 'espera' : 'mal'}
               texto="Ticketera"
               detalle={estadoImpresora === 'ok' ? 'Impresora configurada y visible' : 'Sin impresora configurada'}
             />
             <Semaforo
+              enTitulo
               estado={conectado ? 'ok' : 'mal'}
               texto="Supabase"
               detalle={conectado ? 'Conectado' : 'Sin conexión: las ventas quedan guardadas acá'}

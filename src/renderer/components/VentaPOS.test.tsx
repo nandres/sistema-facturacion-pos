@@ -110,6 +110,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('VentaPOS — los indicadores del título', () => {
+  const titulo = () => within(document.querySelector<HTMLElement>('.ui-titulo-modulo')!);
+  const marcados = () => ['Ticketera', 'Supabase'].filter((t) => titulo().getByText(t).classList.contains('bg-ui-pel'));
+
+  it.each([
+    ['con todo bien no se marca ninguno', ['TICKETERA'], true, []],
+    ['si Windows no ve la ticketera se marca esa', [], true, ['Ticketera']],
+    ['sin conexión se marca la base', ['TICKETERA'], false, ['Supabase']],
+  ])('%s', async (_que, impresoras, conectado, esperados) => {
+    const api = stubApi();
+    api.config.listarImpresoras = () => ok({ impresoras, actual: 'TICKETERA' });
+    // @ts-expect-error el stub cubre solo lo que esta pantalla usa
+    window.api = api;
+    render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado={conectado} pendientes={0} />);
+    await waitFor(() => expect(marcados()).toEqual(esperados));
+    // Ninguno queda con los colores de un fondo claro, que ahí no se leen.
+    for (const texto of ['Ticketera', 'Supabase']) expect(titulo().getByText(texto)).toHaveClass('text-ui-inv');
+  });
+});
+
 describe('VentaPOS — el foco del input de escaneo', () => {
   it('el input toma el foco al montar', async () => {
     montar();
