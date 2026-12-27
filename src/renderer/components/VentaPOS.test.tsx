@@ -126,7 +126,9 @@ describe('VentaPOS — los indicadores del título', () => {
     render(<VentaPOS idUsuario={1} nombreCajero="Cajero de prueba" conectado={conectado} pendientes={0} />);
     await waitFor(() => expect(marcados()).toEqual(esperados));
     // Ninguno queda con los colores de un fondo claro, que ahí no se leen.
-    for (const texto of ['Ticketera', 'Supabase']) expect(titulo().getByText(texto)).toHaveClass('text-ui-inv');
+    for (const texto of ['Ticketera', 'Supabase']) {
+      expect(titulo().getByText(texto)).toHaveClass(marcados().includes(texto) ? 'text-[color:var(--ui-tx-peligro)]' : 'text-ui-inv');
+    }
   });
 });
 
