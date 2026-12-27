@@ -152,7 +152,7 @@ export function Semaforo({ estado, texto, detalle, enTitulo = false }: {
 }): JSX.Element {
   const letra = 'text-[10.5px] font-bold uppercase tracking-wider';
   if (enTitulo && estado === 'mal') {
-    return <span className={`border border-white/30 bg-ui-pel px-1.5 py-px text-ui-inv ${letra}`} title={detalle ?? texto}>{texto}</span>;
+    return <span className={`border border-white/30 bg-ui-pel px-1.5 py-px text-[color:var(--ui-tx-peligro)] ${letra}`} title={detalle ?? texto}>{texto}</span>;
   }
 
   const color = estado === 'ok' ? 'bg-ui-ok' : estado === 'mal' ? 'bg-ui-pel' : 'bg-ui-txt';

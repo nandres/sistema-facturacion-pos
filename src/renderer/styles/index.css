@@ -48,7 +48,8 @@
   --ui-tx: #10141b;
   --ui-tx-sec: #39414e;
   --ui-tx-ten: #5f6875;
-  --ui-tx-inv: #ffffff;
+  --ui-tx-inv: #ffffff;      /* sobre --ui-sel */
+  --ui-tx-peligro: #ffffff;  /* sobre --ui-peligro */
 
   /* Seleccion y foco: el azul de gestion de toda la vida */
   --ui-sel: #1f4e79;
@@ -112,7 +113,11 @@ html.tema-claro {
   --ui-tx: #eef1f5;
   --ui-tx-sec: #c0c7d1;
   --ui-tx-ten: #8b94a1;
-  --ui-tx-inv: #10141b;
+  /* Sobre el azul, blanca como en el modo claro: oscura daba 3,5 a 1 de
+     contraste, y para leer bien hace falta 4,5. El rojo de este modo es claro,
+     y ahí es la oscura la que se lee. */
+  --ui-tx-inv: #ffffff;
+  --ui-tx-peligro: #10141b;
 
   --ui-sel: #2f6fad;
   --ui-sel-suave: #24384c;

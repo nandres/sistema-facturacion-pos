@@ -29,7 +29,7 @@ describe('Semaforo — en la franja del título', () => {
 
   it('lo que está mal va en un recuadro rojo, con el motivo al pasar el mouse', () => {
     render(<Semaforo enTitulo estado="mal" texto="Ticketera" detalle="Sin impresora configurada" />);
-    expect(letra()).toHaveClass('bg-ui-pel', 'text-ui-inv');
+    expect(letra()).toHaveClass('bg-ui-pel', 'text-[color:var(--ui-tx-peligro)]');
     expect(letra()).toHaveAttribute('title', 'Sin impresora configurada');
     expect(punto()).toBeNull();
   });
