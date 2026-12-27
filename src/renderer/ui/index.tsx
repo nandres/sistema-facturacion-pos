@@ -138,18 +138,29 @@ export function Campo({ rotulo, children, className = '' }: {
 /* ─────────────────────────────────────────────────────────────────────────
    Indicador de estado de un servicio. El color nunca va solo: al lado siempre
    hay texto, porque un cajero daltónico tiene que poder leerlo igual.
+
+   En la franja azul del título (`enTitulo`) esos colores se pierden contra el
+   fondo: la letra es la del título, el punto lleva borde y lo que está mal va
+   en un recuadro rojo. El recuadro ocupa lo mismo que el punto, así que nada
+   se corre cuando cambia el estado.
    ───────────────────────────────────────────────────────────────────────── */
-export function Semaforo({ estado, texto, detalle }: {
+export function Semaforo({ estado, texto, detalle, enTitulo = false }: {
   estado: 'ok' | 'mal' | 'espera';
   texto: string;
   detalle?: string;
+  enTitulo?: boolean;
 }): JSX.Element {
+  const letra = 'text-[10.5px] font-bold uppercase tracking-wider';
+  if (enTitulo && estado === 'mal') {
+    return <span className={`border border-white/30 bg-ui-pel px-1.5 py-px text-ui-inv ${letra}`} title={detalle ?? texto}>{texto}</span>;
+  }
+
   const color = estado === 'ok' ? 'bg-ui-ok' : estado === 'mal' ? 'bg-ui-pel' : 'bg-ui-txt';
-  const tinta = estado === 'mal' ? 'text-ui-pel' : 'text-ui-txs';
+  const tinta = enTitulo ? 'text-ui-inv' : estado === 'mal' ? 'text-ui-pel' : 'text-ui-txs';
   return (
     <span className="flex items-center gap-1.5" title={detalle ?? texto}>
-      <span className={`h-2 w-2 rounded-full ${color}`} />
-      <span className={`text-[10.5px] font-bold uppercase tracking-wider ${tinta}`}>{texto}</span>
+      <span className={`h-2 w-2 rounded-full ${color} ${enTitulo ? 'ring-1 ring-ui-inv' : ''}`} />
+      <span className={`${letra} ${tinta}`}>{texto}</span>
     </span>
   );
 }
